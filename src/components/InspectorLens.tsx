@@ -1,0 +1,430 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Clipboard,
+  Copy,
+  ExternalLink,
+  Flag,
+  FolderOpen,
+  GripVertical,
+  MessageSquarePlus,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { v4 as uuidv4 } from 'uuid';
+import { api, withTokenQuery } from '../api/client';
+import { useAppStore } from '../store/useAppStore';
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+export const InspectorLens: React.FC = () => {
+  const focusedItemId = useAppStore((s) => s.focusedItemId);
+  const catalog = useAppStore((s) => s.catalog);
+  const status = useAppStore((s) => s.status);
+  const capabilities = useAppStore((s) => s.capabilities);
+  const dispatchOp = useAppStore((s) => s.dispatchOp);
+  const refreshCatalog = useAppStore((s) => s.refreshCatalog);
+  const sendToDragTray = useAppStore((s) => s.sendToDragTray);
+  const addToast = useAppStore((s) => s.addToast);
+
+  const [newTagKey, setNewTagKey] = useState('');
+  const [newTagVal, setNewTagVal] = useState('');
+  const [commentText, setCommentText] = useState('');
+
+  const item = focusedItemId ? catalog.items[focusedItemId] : null;
+
+  const uploadImageDataUrl = async (dataUrl: string) => {
+    if (!item || status?.readOnly) return;
+    try {
+      await api.uploadThumb({
+        dataUrl,
+        targetType: 'item',
+        targetId: item.id,
+      });
+      await refreshCatalog();
+      addToast('Saved custom JPEG thumbnail', 'success');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  useEffect(() => {
+    if (!item || status?.readOnly) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const clip of items) {
+        if (clip.type.startsWith('image/')) {
+          const blob = clip.getAsFile();
+          if (!blob) continue;
+          const reader = new FileReader();
+          reader.onload = () => void uploadImageDataUrl(String(reader.result));
+          reader.readAsDataURL(blob);
+          e.preventDefault();
+          break;
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
+
+  if (!item) {
+    return (
+      <div className="empty-state" style={{ padding: 24 }}>
+        Select any content item to inspect compatibility metadata, tags, flags, and comments.
+      </div>
+    );
+  }
+
+  const comments = catalog.comments[item.id] ?? [];
+
+  const handleAddTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const k = newTagKey.trim();
+    const v = newTagVal.trim();
+    if (!k || !v || status?.readOnly) return;
+    const existing = item.tags[k] ?? [];
+    if (existing.some((x) => x.toLowerCase() === v.toLowerCase())) {
+      setNewTagVal('');
+      return;
+    }
+    await dispatchOp('ITEM_PATCH', {
+      itemId: item.id,
+      patch: {
+        tags: { ...item.tags, [k]: [...existing, v] },
+      },
+    });
+    setNewTagVal('');
+  };
+
+  const handleRemoveTagVal = async (key: string, val: string) => {
+    if (status?.readOnly) return;
+    const nextList = (item.tags[key] ?? []).filter((v) => v !== val);
+    const nextTags = { ...item.tags };
+    if (nextList.length === 0) delete nextTags[key];
+    else nextTags[key] = nextList;
+    await dispatchOp('ITEM_PATCH', {
+      itemId: item.id,
+      patch: { tags: nextTags },
+    });
+  };
+
+  const handleAddComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = commentText.trim();
+    if (!text || status?.readOnly) return;
+    await dispatchOp('COMMENT_ADD', {
+      comment: {
+        id: uuidv4(),
+        itemId: item.id,
+        author: capabilities?.username || 'user',
+        text,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    setCommentText('');
+  };
+
+  const metaRows: Array<[string, string | undefined]> = [
+    ['Revit Version', item.metadata.revitVersion],
+    ['Revit Build', item.metadata.revitBuild],
+    ['Revit Family', item.metadata.revitFamily],
+    ['Revit Type', item.metadata.revitType],
+    ['Sheet Number', item.metadata.revitSheetNumber],
+    ['Sheet Name', item.metadata.revitSheetName],
+    ['Detail Number', item.metadata.revitDetailNumber],
+    ['Classification', item.metadata.revitClassification],
+    ['Worksharing', item.metadata.worksharing],
+    ['AutoCAD Version', item.metadata.dwgVersion],
+    ['SketchUp Version', item.metadata.skpVersion],
+    ['Rhino Version', item.metadata.rhinoVersion],
+    ['File Type', item.fileExtension.toUpperCase()],
+    ['Size', item.itemType === 'file' ? formatBytes(item.fileSize) : 'Web URL'],
+    ['Modified', item.fileModifiedAt ? new Date(item.fileModifiedAt).toLocaleDateString() : undefined],
+  ];
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Preview Box with Drag-Drop + Ctrl+V */}
+      <div
+        className="lens-section"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          const f = e.dataTransfer.files?.[0];
+          if (f && f.type.startsWith('image/')) {
+            e.preventDefault();
+            const r = new FileReader();
+            r.onload = () => void uploadImageDataUrl(String(r.result));
+            r.readAsDataURL(f);
+          }
+        }}
+      >
+        <div
+          style={{
+            aspectRatio: '16 / 10',
+            borderRadius: 8,
+            overflow: 'hidden',
+            background: item.thumbnailId ? 'var(--card-thumb-bg)' : 'var(--bg-surface-elevated)',
+            border: '1px solid var(--border-default)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          {item.thumbnailId ? (
+            <img
+              src={withTokenQuery(`/api/thumbs/${item.thumbnailId}.jpg`)}
+              alt={item.displayName}
+              style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+            />
+          ) : (
+            <div style={{ padding: 16, textAlign: 'center', color: 'var(--text-secondary)' }}>
+              <div style={{ fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                No Rasterized Preview
+              </div>
+              <div style={{ fontSize: 11.5 }}>
+                Drop an image here or press <kbd>Ctrl+V</kbd> to attach a screenshot
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <strong style={{ fontSize: 14, wordBreak: 'break-word' }}>{item.displayName}</strong>
+          {!status?.readOnly && (
+            <label className="btn btn-sm" style={{ cursor: 'pointer', flexShrink: 0 }}>
+              <Upload size={12} /> Replace Thumb
+              <input
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) {
+                    const r = new FileReader();
+                    r.onload = () => void uploadImageDataUrl(String(r.result));
+                    r.readAsDataURL(f);
+                  }
+                }}
+              />
+            </label>
+          )}
+        </div>
+
+        {!status?.readOnly && (
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Clipboard size={11} /> Tip: Copy a Revit detail screenshot and press Ctrl+V to save as JPEG thumb.
+          </div>
+        )}
+      </div>
+
+      {/* Actions & Path */}
+      <div className="lens-section">
+        <span className="lens-label">Source Location &amp; Actions</span>
+        <div
+          className="mono"
+          style={{
+            padding: '7px 9px',
+            borderRadius: 6,
+            background: 'var(--bg-input)',
+            border: '1px solid var(--border-subtle)',
+            wordBreak: 'break-all',
+            fontSize: 11,
+          }}
+        >
+          {item.filePath}
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          <button
+            className="btn btn-sm btn-primary"
+            onClick={() =>
+              item.itemType === 'url'
+                ? window.open(item.filePath, '_blank', 'noopener')
+                : void api.openFile(item.filePath)
+            }
+          >
+            <ExternalLink size={12} /> Open
+          </button>
+          {item.itemType === 'file' && (
+            <button className="btn btn-sm" onClick={() => void api.revealFile(item.filePath)}>
+              <FolderOpen size={12} /> Reveal
+            </button>
+          )}
+          <button
+            className="btn btn-sm"
+            onClick={async () => {
+              try {
+                await navigator.clipboard?.writeText(item.filePath);
+              } catch {
+                // ignore
+              }
+              await api.copyPath(item.filePath);
+              addToast('Copied path', 'success');
+            }}
+          >
+            <Copy size={12} /> Copy Path
+          </button>
+          {item.itemType === 'file' && (
+            <button className="btn btn-sm" onClick={() => void sendToDragTray([item.id], true)}>
+              <GripVertical size={12} /> Drag Tray
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Compatibility Metadata */}
+      <div className="lens-section">
+        <span className="lens-label">Compatibility &amp; File Metadata</span>
+        <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: '5px 10px', fontSize: 12 }}>
+          {metaRows
+            .filter(([, val]) => Boolean(val))
+            .map(([label, val]) => (
+              <React.Fragment key={label}>
+                <span style={{ color: 'var(--text-muted)' }}>{label}</span>
+                <span style={{ fontWeight: label.includes('Version') ? 600 : 400 }}>{val}</span>
+              </React.Fragment>
+            ))}
+        </div>
+      </div>
+
+      {/* Tags Editor */}
+      <div className="lens-section">
+        <span className="lens-label">Tags (Key: Value)</span>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {Object.entries(item.tags).map(([k, vals]) =>
+            vals.map((v) => (
+              <span key={`${k}:${v}`} className="tag-chip">
+                <span className="tag-chip-key">{k}:</span>
+                <span>{v}</span>
+                {!status?.readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveTagVal(k, v)}
+                    title="Remove tag"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </span>
+            ))
+          )}
+          {Object.keys(item.tags).length === 0 && (
+            <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>No tags yet.</span>
+          )}
+        </div>
+
+        {!status?.readOnly && (
+          <form onSubmit={handleAddTag} style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+            <input
+              className="input"
+              style={{ flex: 1 }}
+              value={newTagKey}
+              onChange={(e) => setNewTagKey(e.target.value)}
+              placeholder="Key"
+            />
+            <input
+              className="input"
+              style={{ flex: 1 }}
+              value={newTagVal}
+              onChange={(e) => setNewTagVal(e.target.value)}
+              placeholder="Value"
+            />
+            <button type="submit" className="btn btn-sm btn-primary" title="Add tag">
+              <Plus size={14} />
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* QA/QC Flag & Comments */}
+      <div className="lens-section">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span className="lens-label">BIM QA/QC Flag &amp; Comments</span>
+          {!status?.readOnly && (
+            <button
+              className={`btn btn-sm ${item.isFlagged ? 'btn-primary' : ''}`}
+              style={
+                item.isFlagged
+                  ? { background: 'var(--accent-gold)', borderColor: 'var(--accent-gold)', color: '#14171c' }
+                  : undefined
+              }
+              onClick={() =>
+                void dispatchOp('ITEM_PATCH', {
+                  itemId: item.id,
+                  patch: { isFlagged: !item.isFlagged },
+                })
+              }
+            >
+              <Flag size={12} /> {item.isFlagged ? 'Flagged' : 'Flag Item'}
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {comments.map((c) => (
+            <div
+              key={c.id}
+              style={{
+                padding: '8px 10px',
+                borderRadius: 6,
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-muted)' }}>
+                <strong>{c.author}</strong>
+                <span>
+                  {new Date(c.createdAt).toLocaleDateString()}
+                  {!status?.readOnly && (
+                    <button
+                      type="button"
+                      style={{ marginLeft: 8, color: 'var(--accent-danger)' }}
+                      onClick={() =>
+                        void dispatchOp('COMMENT_DELETE', {
+                          itemId: item.id,
+                          commentId: c.id,
+                        })
+                      }
+                      title="Delete comment"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
+                </span>
+              </div>
+              <div style={{ marginTop: 4, fontSize: 12 }}>{c.text}</div>
+            </div>
+          ))}
+        </div>
+
+        {!status?.readOnly && (
+          <form onSubmit={handleAddComment} style={{ display: 'flex', gap: 6 }}>
+            <input
+              className="input"
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              placeholder="Add BIM QA/QC note..."
+            />
+            <button type="submit" className="btn btn-sm btn-primary">
+              <MessageSquarePlus size={14} />
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};

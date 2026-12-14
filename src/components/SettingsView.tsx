@@ -1,0 +1,183 @@
+import React, { useState } from 'react';
+import {
+  Download,
+  HardDrive,
+  Layers,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
+import { api } from '../api/client';
+import { useAppStore } from '../store/useAppStore';
+
+export const SettingsView: React.FC = () => {
+  const status = useAppStore((s) => s.status);
+  const config = useAppStore((s) => s.config);
+  const capabilities = useAppStore((s) => s.capabilities);
+  const setShowSetupModal = useAppStore((s) => s.setShowSetupModal);
+  const refreshCatalog = useAppStore((s) => s.refreshCatalog);
+  const addToast = useAppStore((s) => s.addToast);
+
+  const [compacting, setCompacting] = useState(false);
+
+  const handleCompact = async () => {
+    setCompacting(true);
+    try {
+      const res = await api.compact(true);
+      await refreshCatalog();
+      addToast(
+        res.compacted
+          ? `Compacted ${res.compactedOps} delta op(s) into snapshot.json`
+          : 'Compaction skipped',
+        'success'
+      );
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setCompacting(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    try {
+      const backup = await api.exportBackup();
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `uclassets_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      addToast('Downloaded full catalog JSON backup', 'success');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleImportBackup = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        await api.importBackup(parsed);
+        await refreshCatalog();
+        addToast('Restored catalog from JSON backup', 'success');
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 820 }}>
+      <div className="section-header">
+        <div>
+          <h1 className="page-title">Settings &amp; Shared Network Storage</h1>
+          <p className="page-subtitle">
+            Configure the shared catalog folder, compact sync deltas, or export portable backups.
+          </p>
+        </div>
+      </div>
+
+      {/* Shared Catalog Folder */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <HardDrive size={18} color="var(--accent-primary)" />
+            <div>
+              <strong>Shared Catalog Location</strong>
+              <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {status?.catalogPath || 'Not configured'}
+              </div>
+            </div>
+          </div>
+
+          <button className="btn btn-primary" onClick={() => setShowSetupModal(true)}>
+            Change / Set Catalog Path
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border-subtle)' }}>
+          <div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Access Mode</div>
+            <div style={{ fontWeight: 600 }}>
+              {status?.readOnly ? 'Read-Only (Shared)' : 'Read & Write (Shared)'}
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Uncompacted Delta Ops</div>
+            <div className="mono" style={{ fontWeight: 600 }}>{status?.opCount ?? 0}</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Host Runtime</div>
+            <div className="mono" style={{ fontWeight: 600 }}>
+              {capabilities?.hostType === 'powershell' ? 'Windows PowerShell (Zero-.exe)' : 'Node.js Host'}
+            </div>
+          </div>
+        </div>
+
+        {!status?.readOnly && (
+          <div style={{ marginTop: 14, display: 'flex', gap: 8 }}>
+            <button className="btn" onClick={() => void handleCompact()} disabled={compacting}>
+              <Layers size={14} /> {compacting ? 'Compacting...' : 'Compact Delta Log Now'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Portability Backup */}
+      <div className="panel-card">
+        <strong>Portable JSON Backup &amp; Restore</strong>
+        <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, margin: '6px 0 12px' }}>
+          Export the entire shared catalog (Channels, Key Cards, Tags, Related Links, Stream Rules)
+          plus your Personal Palettes to a portable <code className="mono">.json</code> snapshot.
+          Pre-seed a default network catalog for all teammates by copying{' '}
+          <code className="mono">uclassets.config.example.json</code> to{' '}
+          <code className="mono">uclassets.config.json</code> next to{' '}
+          <code className="mono">Start-UCLAssets.ps1</code>.
+        </p>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="btn" onClick={() => void handleExportBackup()}>
+            <Download size={14} /> Export JSON Backup
+          </button>
+          {!status?.readOnly && (
+            <label className="btn" style={{ cursor: 'pointer' }}>
+              <Upload size={14} /> Restore from JSON
+              <input
+                type="file"
+                accept=".json"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleImportBackup(f);
+                }}
+              />
+            </label>
+          )}
+        </div>
+        {config?.localCacheDir && (
+          <div className="mono" style={{ marginTop: 10, fontSize: 11, color: 'var(--text-muted)' }}>
+            Local JPEG Thumb Cache: {config.localCacheDir}
+          </div>
+        )}
+      </div>
+
+      {/* High-Res Revit Thumbnails via Dynamo */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+          <Sparkles size={16} color="var(--accent-gold)" />
+          <strong>Harvest-Grade Revit Thumbnails (Zero Add-In)</strong>
+        </div>
+        <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, margin: 0 }}>
+          Drafting View <code className="mono">.rvt</code> files exported via API often lack an
+          embedded <code className="mono">RevitPreview4.0</code> stream. UCLAssets automatically matches
+          sidecar <code className="mono">.jpg</code>/<code className="mono">.png</code>/<code className="mono">.pdf</code>{' '}
+          files sitting alongside your <code className="mono">.rvt</code>/<code className="mono">.rfa</code>{' '}
+          files. To batch-generate crisp 1024px JPEG thumbnails without installing a Revit add-in,
+          run the bundled script in <code className="mono">tools/revit-dynamo/Export-UCLAssetsThumbnails.py</code>{' '}
+          inside Revit&rsquo;s built-in Dynamo.
+        </p>
+      </div>
+    </div>
+  );
+};

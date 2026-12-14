@@ -1,0 +1,438 @@
+#requires -Version 5.1
+# Pure PowerShell 5.1 Local HTTP Server on 127.0.0.1:0 via TcpListener (Zero netsh, Zero HttpListener, Zero Admin)
+
+Add-Type -AssemblyName System.Windows.Forms
+
+$script:MimeMap = @{
+    '.html' = 'text/html; charset=utf-8'
+    '.js'   = 'application/javascript; charset=utf-8'
+    '.mjs'  = 'application/javascript; charset=utf-8'
+    '.css'  = 'text/css; charset=utf-8'
+    '.json' = 'application/json; charset=utf-8'
+    '.svg'  = 'image/svg+xml'
+    '.png'  = 'image/png'
+    '.jpg'  = 'image/jpeg'
+    '.jpeg' = 'image/jpeg'
+    '.gif'  = 'image/gif'
+    '.webp' = 'image/webp'
+    '.pdf'  = 'application/pdf'
+    '.woff2'= 'font/woff2'
+    '.woff' = 'font/woff'
+    '.ico'  = 'image/x-icon'
+}
+
+function Send-HttpResponse {
+    param(
+        [System.Net.Sockets.NetworkStream]$Stream,
+        [int]$StatusCode,
+        [string]$StatusText,
+        [string]$ContentType,
+        [byte[]]$BodyBytes,
+        [string]$CacheControl = 'no-store'
+    )
+    $hdr = "HTTP/1.1 $StatusCode $StatusText`r`nContent-Type: $ContentType`r`nContent-Length: $($BodyBytes.Length)`r`nCache-Control: $CacheControl`r`nConnection: close`r`n`r`n"
+    $hdrBytes = [System.Text.Encoding]::ASCII.GetBytes($hdr)
+    $Stream.Write($hdrBytes, 0, $hdrBytes.Length)
+    if ($BodyBytes.Length -gt 0) {
+        $Stream.Write($BodyBytes, 0, $BodyBytes.Length)
+    }
+    $Stream.Flush()
+}
+
+function Send-HttpJson {
+    param([System.Net.Sockets.NetworkStream]$Stream, [int]$StatusCode, $Obj)
+    $json = ConvertTo-SafeJson $Obj
+    $bytes = $script:Utf8NoBom.GetBytes($json)
+    $statusText = switch ($StatusCode) {
+        200 { 'OK' }
+        400 { 'Bad Request' }
+        401 { 'Unauthorized' }
+        403 { 'Forbidden' }
+        404 { 'Not Found' }
+        default { 'Internal Server Error' }
+    }
+    Send-HttpResponse -Stream $Stream -StatusCode $StatusCode -StatusText $statusText -ContentType 'application/json; charset=utf-8' -BodyBytes $bytes
+}
+
+function Read-HttpRequest {
+    param([System.Net.Sockets.NetworkStream]$Stream)
+    $buf = New-Object System.IO.MemoryStream
+    $chunk = New-Object byte[] 8192
+    $headerEnd = -1
+
+    while ($headerEnd -lt 0) {
+        $n = $Stream.Read($chunk, 0, $chunk.Length)
+        if ($n -le 0) { break }
+        $buf.Write($chunk, 0, $n)
+        $arr = $buf.ToArray()
+        for ($i = 0; $i -le $arr.Length - 4; $i++) {
+            if ($arr[$i] -eq 13 -and $arr[$i+1] -eq 10 -and $arr[$i+2] -eq 13 -and $arr[$i+3] -eq 10) {
+                $headerEnd = $i
+                break
+            }
+        }
+        if ($buf.Length -gt 65536 -and $headerEnd -lt 0) { return $null }
+    }
+    if ($headerEnd -lt 0) { return $null }
+
+    $allBytes = $buf.ToArray()
+    $hdrText = [System.Text.Encoding]::ASCII.GetString($allBytes, 0, $headerEnd)
+    $lines = $hdrText -split "`r`n"
+    $parts = $lines[0] -split ' '
+    if ($parts.Count -lt 2) { return $null }
+
+    $method = $parts[0].ToUpperInvariant()
+    $rawTarget = $parts[1]
+    $headers = @{}
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        $c = $lines[$i].IndexOf(':')
+        if ($c -gt 0) {
+            $headers[$lines[$i].Substring(0, $c).Trim().ToLowerInvariant()] = $lines[$i].Substring($c + 1).Trim()
+        }
+    }
+
+    $contentLen = 0
+    if ($headers.ContainsKey('content-length')) { [void][int]::TryParse($headers['content-length'], [ref]$contentLen) }
+    $bodyStart = $headerEnd + 4
+    $bodyStream = New-Object System.IO.MemoryStream
+    $initialBody = $allBytes.Length - $bodyStart
+    if ($initialBody -gt 0) { $bodyStream.Write($allBytes, $bodyStart, $initialBody) }
+
+    while ($bodyStream.Length -lt $contentLen) {
+        $need = [Math]::Min(65536, $contentLen - [int]$bodyStream.Length)
+        $bchunk = New-Object byte[] $need
+        $n = $Stream.Read($bchunk, 0, $need)
+        if ($n -le 0) { break }
+        $bodyStream.Write($bchunk, 0, $n)
+    }
+
+    $bodyText = [System.Text.Encoding]::UTF8.GetString($bodyStream.ToArray())
+    $bodyStream.Dispose()
+    $buf.Dispose()
+
+    $qIdx = $rawTarget.IndexOf('?')
+    $path = if ($qIdx -ge 0) { $rawTarget.Substring(0, $qIdx) } else { $rawTarget }
+    $queryStr = if ($qIdx -ge 0) { $rawTarget.Substring($qIdx + 1) } else { '' }
+    $query = @{}
+    foreach ($pair in ($queryStr -split '&')) {
+        if (-not $pair) { continue }
+        $eq = $pair.IndexOf('=')
+        if ($eq -ge 0) {
+            $qk = [System.Uri]::UnescapeDataString($pair.Substring(0, $eq))
+            $qv = [System.Uri]::UnescapeDataString($pair.Substring($eq + 1))
+            $query[$qk] = $qv
+        }
+    }
+
+    return @{ Method = $method; Path = $path; Query = $query; Headers = $headers; Body = $bodyText }
+}
+
+function Invoke-HandleHttpClient {
+    param(
+        [System.Net.Sockets.TcpClient]$Client,
+        $Ctx,
+        [string]$Token,
+        [string]$WebDir,
+        [int]$Port,
+        [scriptblock]$OnOpenDragTray
+    )
+    $Client.ReceiveTimeout = 10000
+    $Client.SendTimeout = 15000
+    $stream = $Client.GetStream()
+    try {
+        $req = Read-HttpRequest $stream
+        if ($null -eq $req) { return }
+        $pathname = $req.Path
+        $method = $req.Method
+
+        if (-not $pathname.StartsWith('/api/')) {
+            $rel = if ($pathname -eq '/') { 'index.html' } else { $pathname.TrimStart('/').Replace('/', '\') }
+            $full = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($WebDir, $rel))
+            $webRootFull = [System.IO.Path]::GetFullPath($WebDir)
+            if (-not $full.StartsWith($webRootFull)) {
+                Send-HttpResponse $stream 403 'Forbidden' 'text/plain' ($script:Utf8NoBom.GetBytes('Forbidden'))
+                return
+            }
+            if (-not [System.IO.File]::Exists($full)) {
+                $full = [System.IO.Path]::Combine($webRootFull, 'index.html')
+            }
+            if (-not [System.IO.File]::Exists($full)) {
+                Send-HttpResponse $stream 404 'Not Found' 'text/plain' ($script:Utf8NoBom.GetBytes('UI bundle missing in windows/web'))
+                return
+            }
+            $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
+            $mime = if ($script:MimeMap.ContainsKey($ext)) { $script:MimeMap[$ext] } else { 'application/octet-stream' }
+            $bytes = [System.IO.File]::ReadAllBytes($full)
+            $cc = if ($ext -eq '.html') { 'no-store' } else { 'public, max-age=3600' }
+            Send-HttpResponse $stream 200 'OK' $mime $bytes $cc
+            return
+        }
+
+        if ($pathname -eq '/api/health' -and $method -eq 'GET') {
+            Send-HttpJson $stream 200 @{
+                ok                    = $true
+                hostType              = 'powershell'
+                supportsSse           = $false
+                supportsDragTray      = $true
+                supportsNativeDialogs = $true
+                version               = '1.0.0'
+                username              = $(if ($env:USERNAME) { $env:USERNAME } else { 'user' })
+            }
+            return
+        }
+
+        $authOk = ($req.Headers['authorization'] -eq "Bearer $Token") -or ($req.Query['token'] -eq $Token)
+        if (-not $authOk) {
+            Send-HttpJson $stream 401 @{ error = 'Unauthorized' }
+            return
+        }
+
+        $bodyObj = if ($req.Body) { ConvertFrom-SafeJson $req.Body } else { @{} }
+
+        if ($pathname -eq '/api/config' -and $method -eq 'GET') {
+            Send-HttpJson $stream 200 @{ config = $Ctx.Config; status = (Get-CatalogStatus $Ctx) }
+        }
+        elseif ($pathname -eq '/api/config/theme' -and $method -eq 'POST') {
+            $Ctx.Config['theme'] = if ($bodyObj['theme'] -eq 'light') { 'light' } else { 'dark' }
+            Write-AtomicUtf8Text $Ctx.ConfigFile (ConvertTo-SafeJson $Ctx.Config)
+            Send-HttpJson $stream 200 @{ config = $Ctx.Config }
+        }
+        elseif ($pathname -eq '/api/config/test-path' -and $method -eq 'POST') {
+            Send-HttpJson $stream 200 (Test-CatalogPathInfo ([string]$bodyObj['path']))
+        }
+        elseif ($pathname -eq '/api/config/catalog' -and $method -eq 'POST') {
+            $create = if ($bodyObj.ContainsKey('createIfMissing')) { [bool]$bodyObj['createIfMissing'] } else { $true }
+            $cname = if ($bodyObj['catalogName']) { [string]$bodyObj['catalogName'] } else { 'UCLAssets Shared Catalog' }
+            $st = Connect-CatalogStore -Ctx $Ctx -TargetPath ([string]$bodyObj['path']) -CreateIfMissing $create -CatalogName $cname
+            Send-HttpJson $stream 200 @{
+                config           = $Ctx.Config
+                status           = $st
+                catalog          = $Ctx.State
+                personalPalettes = (Get-PersonalPalettesList $Ctx)
+            }
+        }
+        elseif ($pathname -eq '/api/catalog' -and $method -eq 'GET') {
+            Sync-CatalogStore -Ctx $Ctx | Out-Null
+            Send-HttpJson $stream 200 @{
+                status           = (Get-CatalogStatus $Ctx)
+                catalog          = $Ctx.State
+                personalPalettes = (Get-PersonalPalettesList $Ctx)
+            }
+        }
+        elseif ($pathname -eq '/api/sync/status' -and $method -eq 'GET') {
+            Sync-CatalogStore -Ctx $Ctx | Out-Null
+            $st = Get-CatalogStatus $Ctx
+            $since = -1
+            if ($req.Query['since']) { [void][int]::TryParse($req.Query['since'], [ref]$since) }
+            $st['changed'] = ($since -lt 0 -or $st['revision'] -ne $since)
+            Send-HttpJson $stream 200 $st
+        }
+        elseif ($pathname -eq '/api/ops' -and $method -eq 'POST') {
+            $op = Add-CatalogOp -Ctx $Ctx -Type ([string]$bodyObj['type']) -Payload (Ensure-Hashtable $bodyObj['payload'])
+            Send-HttpJson $stream 200 @{ ok = $true; op = $op; status = (Get-CatalogStatus $Ctx); catalog = $Ctx.State }
+        }
+        elseif ($pathname -eq '/api/personal-palettes' -and $method -eq 'POST') {
+            $pals = Save-PersonalPalettesList -Ctx $Ctx -Palettes $bodyObj['palettes']
+            Send-HttpJson $stream 200 @{ palettes = $pals }
+        }
+        elseif ($pathname -eq '/api/index/scan' -and $method -eq 'POST') {
+            $res = Invoke-IndexPathsIntoChannel -Ctx $Ctx -Options $bodyObj
+            $res['status'] = Get-CatalogStatus $Ctx
+            $res['catalog'] = $Ctx.State
+            Send-HttpJson $stream 200 $res
+        }
+        elseif ($pathname.StartsWith('/api/thumbs/') -and $method -eq 'GET') {
+            $tid = $pathname.Substring('/api/thumbs/'.Length) -replace '\.jpg$', ''
+            $bytes = Get-ThumbJpegBytes -Ctx $Ctx -ThumbId $tid
+            if ($null -eq $bytes) { Send-HttpJson $stream 404 @{ error = 'Thumbnail not found' } }
+            else { Send-HttpResponse $stream 200 'OK' 'image/jpeg' $bytes 'public, max-age=31536000, immutable' }
+        }
+        elseif ($pathname -eq '/api/thumbs/upload' -and $method -eq 'POST') {
+            $du = [string]$bodyObj['dataUrl']
+            $comma = $du.IndexOf(',')
+            $b64 = if ($comma -ge 0) { $du.Substring($comma + 1) } else { $du }
+            $raw = [Convert]::FromBase64String($b64)
+            $rast = ConvertTo-ThumbJpegBytes $raw
+            $tid = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
+            $tt = [string]$bodyObj['targetType']
+            $targetId = [string]$bodyObj['targetId']
+            if ($tt -eq 'item' -and $targetId) {
+                Add-CatalogOp -Ctx $Ctx -Type 'ITEM_PATCH' -Payload @{ itemId = $targetId; patch = @{ thumbnailId = $tid; thumbnailSource = 'custom'; thumbnailNeedsReview = $false } } | Out-Null
+            } elseif ($tt -eq 'channel' -and $targetId -and $Ctx.State['channels'].ContainsKey($targetId)) {
+                $ch = $Ctx.State['channels'][$targetId]
+                $ch['cardImageThumbId'] = $tid
+                Add-CatalogOp -Ctx $Ctx -Type 'CHANNEL_UPSERT' -Payload @{ channel = $ch } | Out-Null
+            } elseif ($tt -eq 'keycard' -and $targetId -and $Ctx.State['channels'].ContainsKey($targetId)) {
+                $ch = $Ctx.State['channels'][$targetId]
+                $k = [string]$bodyObj['key']; $v = [string]$bodyObj['value']
+                $vo = Ensure-Hashtable $ch['keyCardConfig']['valueOverrides']
+                $km = Ensure-Hashtable $vo[$k]
+                $ov = Ensure-Hashtable $km[$v]
+                $ov['thumbId'] = $tid; $km[$v] = $ov; $vo[$k] = $km; $ch['keyCardConfig']['valueOverrides'] = $vo
+                Add-CatalogOp -Ctx $Ctx -Type 'CHANNEL_UPSERT' -Payload @{ channel = $ch } | Out-Null
+            }
+            Send-HttpJson $stream 200 @{ thumbnailId = $tid; status = (Get-CatalogStatus $Ctx) }
+        }
+        elseif ($pathname.StartsWith('/api/thumbs/item/') -and $method -eq 'POST') {
+            $itemId = [System.Uri]::UnescapeDataString($pathname.Substring('/api/thumbs/item/'.Length))
+            $du = [string]$bodyObj['dataUrl']
+            $comma = $du.IndexOf(',')
+            $b64 = if ($comma -ge 0) { $du.Substring($comma + 1) } else { $du }
+            $rast = ConvertTo-ThumbJpegBytes ([Convert]::FromBase64String($b64))
+            $tid = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
+            $src = if ($bodyObj['source']) { [string]$bodyObj['source'] } else { 'pdf' }
+            if (-not $Ctx.ReadOnly) {
+                Add-CatalogOp -Ctx $Ctx -Type 'ITEM_PATCH' -Payload @{ itemId = $itemId; patch = @{ thumbnailId = $tid; thumbnailSource = $src; thumbnailNeedsReview = $false; metadata = @{ needsPdfThumb = $false } } } | Out-Null
+            }
+            Send-HttpJson $stream 200 @{ thumbnailId = $tid; status = (Get-CatalogStatus $Ctx) }
+        }
+        elseif ($pathname -eq '/api/files/raw' -and $method -eq 'GET') {
+            $fp = [string]$req.Query['path']
+            $norm = Normalize-ComparePath $fp
+            $allowed = $false
+            foreach ($it in $Ctx.State['items'].Values) {
+                if ((Normalize-ComparePath ([string]$it['filePath'])) -eq $norm -or (Normalize-ComparePath ([string]$it['metadata']['sidecarPdfPath'])) -eq $norm) {
+                    $allowed = $true; break
+                }
+            }
+            if (-not $allowed) { Send-HttpJson $stream 403 @{ error = 'Not in catalog' } }
+            elseif (-not [System.IO.File]::Exists($fp)) { Send-HttpJson $stream 404 @{ error = 'File not found' } }
+            else {
+                $ext = [System.IO.Path]::GetExtension($fp).ToLowerInvariant()
+                $mime = if ($script:MimeMap.ContainsKey($ext)) { $script:MimeMap[$ext] } else { 'application/octet-stream' }
+                Send-HttpResponse $stream 200 'OK' $mime ([System.IO.File]::ReadAllBytes($fp))
+            }
+        }
+        elseif ($pathname -eq '/api/files/open' -and $method -eq 'POST') {
+            $fp = [string]$bodyObj['path']
+            if ($fp) { Start-Process -FilePath $fp }
+            Send-HttpJson $stream 200 @{ ok = $true }
+        }
+        elseif ($pathname -eq '/api/files/reveal' -and $method -eq 'POST') {
+            $fp = [string]$bodyObj['path']
+            if ($fp) { Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$fp`"" }
+            Send-HttpJson $stream 200 @{ ok = $true }
+        }
+        elseif ($pathname -eq '/api/files/copy-path' -and $method -eq 'POST') {
+            $fp = [string]$bodyObj['path']
+            if ($fp) { try { [System.Windows.Forms.Clipboard]::SetText($fp) } catch {} }
+            Send-HttpJson $stream 200 @{ ok = $true; path = $fp }
+        }
+        elseif ($pathname -eq '/api/files/pick-folder' -and $method -eq 'POST') {
+            $owner = New-Object System.Windows.Forms.Form
+            $owner.TopMost = $true
+            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dlg.Description = 'Select Shared Catalog or Library Folder'
+            $res = $dlg.ShowDialog($owner)
+            $chosen = if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $dlg.SelectedPath } else { $null }
+            $dlg.Dispose()
+            $owner.Dispose()
+            Send-HttpJson $stream 200 @{ supported = $true; path = $chosen }
+        }
+        elseif ($pathname -eq '/api/files/pick-files' -and $method -eq 'POST') {
+            $owner = New-Object System.Windows.Forms.Form
+            $owner.TopMost = $true
+            $dlg = New-Object System.Windows.Forms.OpenFileDialog
+            $dlg.Multiselect = $true
+            $res = $dlg.ShowDialog($owner)
+            $paths = if ($res -eq [System.Windows.Forms.DialogResult]::OK) { @($dlg.FileNames) } else { @() }
+            $dlg.Dispose()
+            $owner.Dispose()
+            Send-HttpJson $stream 200 @{ supported = $true; paths = $paths }
+        }
+        elseif ($pathname -eq '/api/files/verify-paths' -and $method -eq 'POST') {
+            $res = Invoke-VerifyAllPaths -Ctx $Ctx -ChannelId ([string]$bodyObj['channelId'])
+            $res['status'] = Get-CatalogStatus $Ctx
+            $res['catalog'] = $Ctx.State
+            Send-HttpJson $stream 200 $res
+        }
+        elseif ($pathname -eq '/api/paths/replace-preview' -and $method -eq 'POST') {
+            $rows = Get-PathReplacePreview -Ctx $Ctx -Params $bodyObj
+            Send-HttpJson $stream 200 @{ rows = $rows }
+        }
+        elseif ($pathname -eq '/api/paths/replace-apply' -and $method -eq 'POST') {
+            $res = Invoke-PathReplaceApply -Ctx $Ctx -Params $bodyObj
+            $res['status'] = Get-CatalogStatus $Ctx
+            $res['catalog'] = $Ctx.State
+            Send-HttpJson $stream 200 $res
+        }
+        elseif ($pathname -eq '/api/url/metadata' -and $method -eq 'POST') {
+            Send-HttpJson $stream 200 (Get-UrlMetadataInfo -Ctx $Ctx -RawUrl ([string]$bodyObj['url']))
+        }
+        elseif ($pathname.StartsWith('/api/stream/sync/') -and $method -eq 'POST') {
+            $rid = [System.Uri]::UnescapeDataString($pathname.Substring('/api/stream/sync/'.Length))
+            $sum = Invoke-SyncStreamRule -Ctx $Ctx -RuleId $rid
+            Send-HttpJson $stream 200 @{ summary = $sum; status = (Get-CatalogStatus $Ctx); catalog = $Ctx.State }
+        }
+        elseif ($pathname -eq '/api/drag-tray/items' -and $method -eq 'GET') {
+            $items = New-Object System.Collections.ArrayList
+            foreach ($id in $Ctx.DragTrayItemIds) {
+                if ($Ctx.State['items'].ContainsKey([string]$id)) { [void]$items.Add($Ctx.State['items'][[string]$id]) }
+            }
+            Send-HttpJson $stream 200 @{ itemIds = $Ctx.DragTrayItemIds; items = $items }
+        }
+        elseif ($pathname -eq '/api/drag-tray/items' -and $method -eq 'POST') {
+            $mode = if ($bodyObj['mode']) { [string]$bodyObj['mode'] } else { 'replace' }
+            $incoming = Ensure-ArrayList $bodyObj['itemIds']
+            if ($mode -eq 'replace') { $Ctx.DragTrayItemIds = $incoming }
+            elseif ($mode -eq 'add') {
+                foreach ($x in $incoming) { if (-not ($Ctx.DragTrayItemIds -contains $x)) { [void]$Ctx.DragTrayItemIds.Add($x) } }
+            } elseif ($mode -eq 'remove') {
+                $rm = @{}; foreach ($x in $incoming) { $rm[[string]$x] = $true }
+                $kept = New-Object System.Collections.ArrayList
+                foreach ($x in $Ctx.DragTrayItemIds) { if (-not $rm.ContainsKey([string]$x)) { [void]$kept.Add($x) } }
+                $Ctx.DragTrayItemIds = $kept
+            }
+            $items = New-Object System.Collections.ArrayList
+            foreach ($id in $Ctx.DragTrayItemIds) {
+                if ($Ctx.State['items'].ContainsKey([string]$id)) { [void]$items.Add($Ctx.State['items'][[string]$id]) }
+            }
+            Send-HttpJson $stream 200 @{ itemIds = $Ctx.DragTrayItemIds; items = $items }
+        }
+        elseif ($pathname -eq '/api/drag-tray/open' -and $method -eq 'POST') {
+            if ($bodyObj.ContainsKey('itemIds') -and $null -ne $bodyObj['itemIds']) {
+                $Ctx.DragTrayItemIds = Ensure-ArrayList $bodyObj['itemIds']
+            }
+            if ($null -ne $OnOpenDragTray) { & $OnOpenDragTray }
+            Send-HttpJson $stream 200 @{ ok = $true; supported = $true; itemIds = $Ctx.DragTrayItemIds }
+        }
+        elseif ($pathname -eq '/api/compact' -and $method -eq 'POST') {
+            $res = Invoke-CompactCatalog -Ctx $Ctx -Force ([bool]$bodyObj['force'])
+            $res['status'] = Get-CatalogStatus $Ctx
+            Send-HttpJson $stream 200 $res
+        }
+        elseif ($pathname -eq '/api/backup/export' -and $method -eq 'GET') {
+            Sync-CatalogStore -Ctx $Ctx | Out-Null
+            Send-HttpJson $stream 200 @{
+                exportedAt       = [DateTime]::UtcNow.ToString('o')
+                catalogState     = $Ctx.State
+                personalPalettes = (Get-PersonalPalettesList $Ctx)
+            }
+        }
+        elseif ($pathname -eq '/api/backup/import' -and $method -eq 'POST') {
+            if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
+            if ($bodyObj['catalogState']) {
+                $opsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'ops')
+                if ([System.IO.Directory]::Exists($opsDir)) {
+                    foreach ($f in [System.IO.Directory]::GetFiles($opsDir, '*.json')) { try { [System.IO.File]::Delete($f) } catch {} }
+                }
+                $snapFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'snapshot.json')
+                $snap = @{ schemaVersion = 1; compactedAt = [DateTime]::UtcNow.ToString('o'); appliedOpIds = @(); state = $bodyObj['catalogState'] }
+                Write-AtomicUtf8Text $snapFile (ConvertTo-SafeJson $snap)
+                Sync-CatalogStore -Ctx $Ctx -ForceReset $true | Out-Null
+            }
+            if ($bodyObj['personalPalettes']) { Save-PersonalPalettesList -Ctx $Ctx -Palettes $bodyObj['personalPalettes'] | Out-Null }
+            Send-HttpJson $stream 200 @{ ok = $true; status = (Get-CatalogStatus $Ctx); catalog = $Ctx.State; personalPalettes = (Get-PersonalPalettesList $Ctx) }
+        }
+        else {
+            Send-HttpJson $stream 404 @{ error = "Unknown endpoint: $method $pathname" }
+        }
+    } catch {
+        $msg = $_.Exception.Message
+        $code = if ($msg -match 'READ_ONLY') { 403 } else { 500 }
+        try { Send-HttpJson $stream $code @{ error = $msg } } catch {}
+    } finally {
+        try { $stream.Dispose() } catch {}
+        try { $Client.Close() } catch {}
+    }
+}

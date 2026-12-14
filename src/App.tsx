@@ -1,0 +1,88 @@
+import React, { useEffect } from 'react';
+import { useAppStore } from './store/useAppStore';
+import { BrokenPathsView } from './components/BrokenPathsView';
+import { ChannelView } from './components/ChannelView';
+import { HomeChannelsView } from './components/HomeChannelsView';
+import { LeftNavRail } from './components/LeftNavRail';
+import { PaletteView } from './components/PaletteView';
+import { RightLensPanel } from './components/RightLensPanel';
+import { SettingsView } from './components/SettingsView';
+import { SetupCatalogModal } from './components/SetupCatalogModal';
+import { StreamWatchersView } from './components/StreamWatchersView';
+import { TopBar } from './components/TopBar';
+
+export const App: React.FC = () => {
+  const loading = useAppStore((s) => s.loading);
+  const route = useAppStore((s) => s.route);
+  const init = useAppStore((s) => s.init);
+  const rightLens = useAppStore((s) => s.rightLens);
+  const setRightLens = useAppStore((s) => s.setRightLens);
+  const clearSelection = useAppStore((s) => s.clearSelection);
+  const toasts = useAppStore((s) => s.toasts);
+  const dismissToast = useAppStore((s) => s.dismissToast);
+
+  useEffect(() => {
+    void init();
+  }, [init]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (rightLens) setRightLens(null);
+        else clearSelection();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [rightLens, setRightLens, clearSelection]);
+
+  return (
+    <div className="app-shell">
+      <LeftNavRail />
+
+      <div className="main-column">
+        <TopBar />
+
+        <div className="workspace-body">
+          <main className="canvas-scroll">
+            {loading ? (
+              <div className="empty-state">Loading UCLAssets catalog...</div>
+            ) : (
+              <>
+                {route.kind === 'home' && <HomeChannelsView />}
+                {route.kind === 'channel' && <ChannelView channelId={route.channelId} />}
+                {route.kind === 'palette' && (
+                  <PaletteView paletteId={route.paletteId} scope={route.scope} />
+                )}
+                {route.kind === 'stream' && <StreamWatchersView />}
+                {route.kind === 'broken-paths' && <BrokenPathsView />}
+                {route.kind === 'settings' && <SettingsView />}
+              </>
+            )}
+          </main>
+
+          <RightLensPanel />
+        </div>
+      </div>
+
+      <SetupCatalogModal />
+
+      {toasts.length > 0 && (
+        <div className="toast-stack" role="status" aria-live="polite">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`toast ${t.tone}`}
+              onClick={() => dismissToast(t.id)}
+              style={{ cursor: 'pointer' }}
+            >
+              {t.text}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

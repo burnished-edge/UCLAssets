@@ -1,0 +1,206 @@
+"""
+UCLAssets — Harvest-Grade Revit Thumbnail Batch Exporter (Dynamo Python Node)
+Compatible with Autodesk Revit 2020 - 2026 (IronPython 2.7 & CPython3).
+
+What it does (NON-DESTRUCTIVE to your Revit files):
+  1. Recursively scans IN[0] (sourceFolder) for .rvt and .rfa files.
+  2. Opens each file in memory without saving over the source file.
+  3. For .rfa families: locates or creates a clean Front-Top-Right 3D View with
+     Shaded/Realistic visual style and hides Reference Planes / Levels / Dimensions.
+  4. For 2D Drafting Detail .rvt files (like exported details): picks the primary
+     Drafting View (or Sheet).
+  5. Exports a crisp raster JPEG (default 1024px wide) directly as `<filename>.jpg`
+     alongside the source file (or into IN[1] outputFolder if specified).
+     UCLAssets automatically detects these sidecar JPEGs on index/sync.
+
+Dynamo Node Inputs:
+  IN[0] (string): Source folder path containing .rvt / .rfa files
+  IN[1] (string): Optional separate output folder (leave empty to save sidecar .jpg next to source file)
+  IN[2] (int):    Pixel size (default 1024)
+  IN[3] (bool):   Run toggle (set True to execute)
+  IN[4] (bool):   Overwrite existing .jpg sidecars (default False)
+"""
+
+import os
+import clr
+
+clr.AddReference('RevitAPI')
+clr.AddReference('RevitServices')
+
+from Autodesk.Revit.DB import (
+    BuiltInCategory,
+    CategoryType,
+    DisplayStyle,
+    ExportRange,
+    FilteredElementCollector,
+    FitDirectionType,
+    ImageExportOptions,
+    ImageFileType,
+    ImageResolution,
+    ModelPathUtils,
+    OpenOptions,
+    Transaction,
+    View,
+    View3D,
+    ViewDrafting,
+    ViewFamily,
+    ViewFamilyType,
+    ViewOrientation3D,
+    ViewSheet,
+    ViewType,
+    XYZ,
+    ZoomFitType,
+)
+from RevitServices.Persistence import DocumentManager
+
+source_folder = IN[0] if len(IN) > 0 and IN[0] else ""
+output_folder = IN[1] if len(IN) > 1 and IN[1] else ""
+pixel_size = int(IN[2]) if len(IN) > 2 and IN[2] else 1024
+run_export = bool(IN[3]) if len(IN) > 3 else False
+overwrite = bool(IN[4]) if len(IN) > 4 else False
+
+
+def pick_best_view(doc):
+    views = list(FilteredElementCollector(doc).OfClass(View))
+    non_templates = [v for v in views if not v.IsTemplate]
+
+    if doc.IsFamilyDocument:
+        # Prefer an existing 3D view, else create a clean Front-Top-Right 3D view in memory
+        v3d = next((v for v in non_templates if isinstance(v, View3D)), None)
+        if v3d is None:
+            vft = next(
+                (t for t in FilteredElementCollector(doc).OfClass(ViewFamilyType)
+                 if t.ViewFamily == ViewFamily.ThreeDimensional),
+                None,
+            )
+            if vft is not None:
+                t = Transaction(doc, "UCLAssets Temp Preview View")
+                t.Start()
+                try:
+                    v3d = View3D.CreateIsometric(doc, vft.Id)
+                    eye = XYZ(0, 0, 0)
+                    forward = XYZ(-1, -1, -1).Normalize()
+                    up = XYZ(-1, -1, 2).Normalize()
+                    v3d.SetOrientation(ViewOrientation3D(eye, up, forward))
+                    v3d.DisplayStyle = DisplayStyle.Shading
+                    # Hide reference planes & annotation clutter in family thumbnail
+                    for cat in doc.Settings.Categories:
+                        if cat.CategoryType == CategoryType.Annotation and v3d.CanCategoryBeHidden(cat.Id):
+                            v3d.SetCategoryHidden(cat.Id, True)
+                    t.Commit()
+                except Exception:
+                    t.RollBack()
+                    v3d = None
+        if v3d is not None:
+            return v3d
+
+    # For Drafting Detail .rvt exports (e.g. AVAIL Harvest / detail containers)
+    drafting = next((v for v in non_templates if isinstance(v, ViewDrafting)), None)
+    if drafting is not None:
+        return drafting
+
+    sheet = next((v for v in non_templates if isinstance(v, ViewSheet)), None)
+    if sheet is not None:
+        return sheet
+
+    v3d_proj = next((v for v in non_templates if isinstance(v, View3D)), None)
+    if v3d_proj is not None:
+        return v3d_proj
+
+    for v in non_templates:
+        if v.ViewType in (ViewType.FloorPlan, ViewType.Section, ViewType.Detail, ViewType.Elevation):
+            return v
+    return None
+
+
+def export_file_jpg(app, file_path, dest_jpg_path):
+    open_opts = OpenOptions()
+    open_opts.Audit = False
+    mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(file_path)
+    doc = app.OpenDocumentFile(mp, open_opts)
+    try:
+        view = pick_best_view(doc)
+        if view is None:
+            return False, "No exportable view found"
+
+        base_no_ext = os.path.splitext(dest_jpg_path)[0]
+        opts = ImageExportOptions()
+        opts.FilePath = base_no_ext
+        opts.ExportRange = ExportRange.SetOfViews
+        from System.Collections.Generic import List
+        from Autodesk.Revit.DB import ElementId
+        ids = List[ElementId]()
+        ids.Add(view.Id)
+        opts.SetViewsAndSheets(ids)
+        opts.HLRandWFViewsFileType = ImageFileType.JPEGLossless
+        opts.ShadowViewsFileType = ImageFileType.JPEGLossless
+        opts.ImageResolution = ImageResolution.DPI_150
+        opts.ZoomType = ZoomFitType.FitToPage
+        opts.FitDirection = FitDirectionType.Horizontal
+        opts.PixelSize = pixel_size
+
+        # Revit appends " - View Type - View Name" to SetOfViews exports; normalize filename afterwards
+        parent_dir = os.path.dirname(base_no_ext)
+        before = set(os.listdir(parent_dir))
+        doc.ExportImage(opts)
+        after = set(os.listdir(parent_dir))
+        created = [f for f in (after - before) if f.lower().endswith('.jpg') or f.lower().endswith('.jpeg')]
+
+        if created:
+            src_out = os.path.join(parent_dir, created[0])
+            if os.path.exists(dest_jpg_path):
+                os.remove(dest_jpg_path)
+            os.rename(src_out, dest_jpg_path)
+            return True, dest_jpg_path
+        return False, "Revit did not emit a JPEG output"
+    finally:
+        # Close WITHOUT saving so source files remain 100% unmodified
+        doc.Close(False)
+
+
+if not run_export:
+    OUT = "Set IN[3] (Run) to True to export Harvest-grade JPEG thumbnails."
+elif not source_folder or not os.path.isdir(source_folder):
+    OUT = "Invalid sourceFolder path in IN[0]."
+else:
+    uiapp = DocumentManager.Instance.CurrentUIApplication
+    app = uiapp.Application
+    exported = []
+    skipped = []
+    errors = []
+
+    for root, _, files in os.walk(source_folder):
+        for fname in sorted(files):
+            low = fname.lower()
+            if not (low.endswith('.rvt') or low.endswith('.rfa')):
+                continue
+            # Skip Revit numbered backup files like Name.0001.rvt
+            stem, _ = os.path.splitext(fname)
+            if len(stem) > 5 and stem[-5] == '.' and stem[-4:].isdigit():
+                continue
+
+            full_src = os.path.join(root, fname)
+            dest_dir = output_folder if output_folder else root
+            if not os.path.isdir(dest_dir):
+                os.makedirs(dest_dir)
+            dest_jpg = os.path.join(dest_dir, stem + ".jpg")
+
+            if os.path.exists(dest_jpg) and not overwrite:
+                skipped.append(fname)
+                continue
+
+            try:
+                ok, msg = export_file_jpg(app, full_src, dest_jpg)
+                if ok:
+                    exported.append(msg)
+                else:
+                    errors.append("{}: {}".format(fname, msg))
+            except Exception as ex:
+                errors.append("{}: {}".format(fname, str(ex)))
+
+    OUT = {
+        "exported_count": len(exported),
+        "skipped_existing": len(skipped),
+        "errors": errors,
+        "exported_files": exported,
+    }

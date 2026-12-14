@@ -1,0 +1,10 @@
+node_modules/
+.vitest/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+uclassets.config.json
+.env
+.env.*
+# NOTE: windows/web/ is intentionally tracked so Windows users can run directly from the repo without Node.js

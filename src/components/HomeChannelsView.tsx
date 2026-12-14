@@ -1,0 +1,531 @@
+import React, { useMemo, useState } from 'react';
+import { FolderPlus, Layers, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
+import { v4 as uuidv4 } from 'uuid';
+import { api, withTokenQuery } from '../api/client';
+import { getSortedChannels, useAppStore } from '../store/useAppStore';
+import type { Channel } from '../types/catalog';
+import { ContentCard } from './ContentCard';
+
+const CHANNEL_COLORS = [
+  '#2774AE',
+  '#1E4E79',
+  '#2F6F5E',
+  '#8C4A32',
+  '#4B5563',
+  '#8A6A1E',
+  '#2D5A7B',
+];
+
+export const HomeChannelsView: React.FC = () => {
+  const catalog = useAppStore((s) => s.catalog);
+  const status = useAppStore((s) => s.status);
+  const activeGroupId = useAppStore((s) => s.activeGroupId);
+  const setActiveGroupId = useAppStore((s) => s.setActiveGroupId);
+  const setRoute = useAppStore((s) => s.setRoute);
+  const searchQuery = useAppStore((s) => s.searchQuery);
+  const dispatchOp = useAppStore((s) => s.dispatchOp);
+  const addToast = useAppStore((s) => s.addToast);
+  const getSearchEngine = useAppStore((s) => s.getSearchEngine);
+  const selectedItemIds = useAppStore((s) => s.selectedItemIds);
+  const selectItem = useAppStore((s) => s.selectItem);
+
+  const [editingChannel, setEditingChannel] = useState<Partial<Channel> | null>(null);
+  const [showGroupModal, setShowGroupModal] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+
+  const groups = useMemo(
+    () => Object.values(catalog.channelGroups).sort((a, b) => a.order - b.order),
+    [catalog.channelGroups]
+  );
+
+  const channels = useMemo(
+    () => getSortedChannels(catalog, activeGroupId),
+    [catalog, activeGroupId]
+  );
+
+  const channelStats = useMemo(() => {
+    const map: Record<string, { itemCount: number; tagKeys: Set<string> }> = {};
+    for (const item of Object.values(catalog.items)) {
+      if (!map[item.channelId]) map[item.channelId] = { itemCount: 0, tagKeys: new Set() };
+      map[item.channelId].itemCount += 1;
+      for (const k of Object.keys(item.tags)) {
+        map[item.channelId].tagKeys.add(k);
+      }
+    }
+    return map;
+  }, [catalog.items]);
+
+  const crossChannelHits = useMemo(() => {
+    if (!searchQuery.trim()) return [];
+    return getSearchEngine().search({
+      query: searchQuery,
+      groupId: activeGroupId,
+      sortBy: 'name',
+      sortDir: 'asc',
+    });
+  }, [searchQuery, activeGroupId, catalog, getSearchEngine]);
+
+  const openNewChannel = () => {
+    setEditingChannel({
+      title: '',
+      description: '',
+      cardColor: CHANNEL_COLORS[Object.keys(catalog.channels).length % CHANNEL_COLORS.length],
+      cardImageThumbId: null,
+      groupIds: activeGroupId ? [activeGroupId] : [],
+    });
+  };
+
+  const handleSaveChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingChannel || !editingChannel.title?.trim()) return;
+    const now = new Date().toISOString();
+    const isNew = !editingChannel.id;
+    const existing = editingChannel.id ? catalog.channels[editingChannel.id] : undefined;
+
+    const ch: Channel = {
+      id: editingChannel.id || uuidv4(),
+      title: editingChannel.title.trim(),
+      description: editingChannel.description?.trim() || '',
+      cardColor: editingChannel.cardColor || '#2774AE',
+      cardImageThumbId: editingChannel.cardImageThumbId ?? null,
+      groupIds: editingChannel.groupIds ?? [],
+      keyCardConfig: existing?.keyCardConfig ?? {
+        enabled: false,
+        layout: 'grid',
+        keys: [],
+        valueOverrides: {},
+      },
+      tagOrder: existing?.tagOrder ?? [],
+      hiddenTagKeys: existing?.hiddenTagKeys ?? [],
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    try {
+      await dispatchOp('CHANNEL_UPSERT', { channel: ch });
+      setEditingChannel(null);
+      addToast(isNew ? `Created channel "${ch.title}"` : `Updated "${ch.title}"`, 'success');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleDeleteChannel = async (ch: Channel, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm(`Delete channel "${ch.title}" and remove its indexed references from UCLAssets? (Source files on disk are never touched.)`)) {
+      return;
+    }
+    try {
+      await dispatchOp('CHANNEL_DELETE', { channelId: ch.id });
+      addToast(`Deleted channel "${ch.title}"`, 'info');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleUploadChannelArt = async (file: File) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const res = await api.uploadThumb({ dataUrl: String(reader.result) });
+        setEditingChannel((prev) => (prev ? { ...prev, cardImageThumbId: res.thumbnailId } : prev));
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newGroupName.trim();
+    if (!name) return;
+    try {
+      await dispatchOp('CHANNEL_GROUP_UPSERT', {
+        group: {
+          id: uuidv4(),
+          name,
+          order: groups.length,
+          createdAt: new Date().toISOString(),
+        },
+      });
+      setNewGroupName('');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  return (
+    <div>
+      {/* Channel Groups Navigation Bar */}
+      <div className="section-header">
+        <div>
+          <h1 className="page-title">{status?.catalogName || 'Channels'}</h1>
+          <p className="page-subtitle">
+            {Object.keys(catalog.channels).length} channel(s) ·{' '}
+            {Object.keys(catalog.items).length} indexed asset(s)
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            className="btn"
+            onClick={() => setShowGroupModal(true)}
+            disabled={Boolean(status?.readOnly)}
+          >
+            <Layers size={14} /> Channel Groups
+          </button>
+          <button
+            className="btn btn-primary"
+            onClick={openNewChannel}
+            disabled={Boolean(status?.readOnly)}
+          >
+            <Plus size={14} /> New Channel
+          </button>
+        </div>
+      </div>
+
+      <div className="tabs-row" style={{ marginBottom: 18 }}>
+        <button
+          className={`tab-pill ${activeGroupId === null ? 'active' : ''}`}
+          onClick={() => setActiveGroupId(null)}
+        >
+          All Channels
+        </button>
+        {groups.map((grp) => (
+          <button
+            key={grp.id}
+            className={`tab-pill ${activeGroupId === grp.id ? 'active' : ''}`}
+            onClick={() => setActiveGroupId(grp.id)}
+          >
+            {grp.name}
+          </button>
+        ))}
+      </div>
+
+      {/* Cross-Channel Search Results when typing in global search from Home */}
+      {searchQuery.trim() && (
+        <div style={{ marginBottom: 28 }}>
+          <div className="section-header" style={{ marginBottom: 12 }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 15 }}>
+                Cross-Channel Results ({crossChannelHits.length})
+              </h2>
+              <p className="page-subtitle">
+                Matching &ldquo;{searchQuery}&rdquo; across{' '}
+                {activeGroupId ? catalog.channelGroups[activeGroupId]?.name : 'all channels'}
+              </p>
+            </div>
+          </div>
+          {crossChannelHits.length === 0 ? (
+            <div className="empty-state">No indexed assets matched &ldquo;{searchQuery}&rdquo;.</div>
+          ) : (
+            <div className="content-grid zoom-3">
+              {crossChannelHits.map((item) => (
+                <ContentCard
+                  key={item.id}
+                  item={item}
+                  channelTitle={catalog.channels[item.channelId]?.title}
+                  selected={selectedItemIds.includes(item.id)}
+                  onSelect={(e) => selectItem(item.id, e.ctrlKey || e.metaKey)}
+                  onDoubleClick={() => setRoute({ kind: 'channel', channelId: item.channelId })}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 16:9 Channel Cards */}
+      {channels.length === 0 ? (
+        <div className="empty-state">
+          <FolderPlus size={32} style={{ opacity: 0.5, marginBottom: 10 }} />
+          <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>No Channels Here Yet</div>
+          <p style={{ margin: '0 0 14px' }}>
+            Create a Channel (e.g. &ldquo;Revit Details&rdquo; or &ldquo;BIM Standards&rdquo;) and
+            index a network folder without moving any files.
+          </p>
+          {!status?.readOnly && (
+            <button className="btn btn-primary" onClick={openNewChannel}>
+              <Plus size={14} /> Create First Channel
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="channels-grid">
+          {channels.map((ch) => {
+            const st = channelStats[ch.id];
+            const itemCount = st?.itemCount ?? 0;
+            const tagCount = st?.tagKeys.size ?? 0;
+            return (
+              <div
+                key={ch.id}
+                className="channel-card"
+                onClick={() => setRoute({ kind: 'channel', channelId: ch.id })}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setRoute({ kind: 'channel', channelId: ch.id });
+                }}
+              >
+                <div
+                  className="channel-art"
+                  style={{
+                    background: ch.cardImageThumbId
+                      ? undefined
+                      : `linear-gradient(135deg, ${ch.cardColor} 0%, #141920 100%)`,
+                  }}
+                >
+                  {ch.cardImageThumbId && (
+                    <img
+                      src={withTokenQuery(`/api/thumbs/${ch.cardImageThumbId}.jpg`)}
+                      alt={ch.title}
+                    />
+                  )}
+                  <div className="channel-art-scrim" />
+                  <div
+                    style={{
+                      position: 'relative',
+                      zIndex: 2,
+                      display: 'flex',
+                      width: '100%',
+                      alignItems: 'flex-end',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <span className="channel-art-title">{ch.title}</span>
+                    {!status?.readOnly && (
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          className="hover-action-btn"
+                          title="Edit channel"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingChannel(ch);
+                          }}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          className="hover-action-btn"
+                          title="Delete channel"
+                          onClick={(e) => void handleDeleteChannel(ch, e)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="channel-meta">
+                  <div className="channel-desc">
+                    {ch.description || 'Non-destructive AEC library channel.'}
+                  </div>
+                  <div className="channel-stats">
+                    <span>{itemCount} asset(s)</span>
+                    <span>{tagCount} tag key(s)</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Channel Create/Edit Modal */}
+      {editingChannel && (
+        <div className="modal-backdrop">
+          <form className="modal-card" onSubmit={handleSaveChannel}>
+            <div className="modal-header">
+              <strong>{editingChannel.id ? 'Edit Channel' : 'Create Channel'}</strong>
+              <button type="button" className="icon-btn" onClick={() => setEditingChannel(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="form-field">
+                <label htmlFor="channel-title">Channel Title</label>
+                <input
+                  id="channel-title"
+                  className="input"
+                  required
+                  autoFocus
+                  value={editingChannel.title ?? ''}
+                  onChange={(e) =>
+                    setEditingChannel((p) => (p ? { ...p, title: e.target.value } : p))
+                  }
+                  placeholder="e.g. Revit Standard Details"
+                />
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="channel-desc">Description</label>
+                <textarea
+                  id="channel-desc"
+                  className="textarea"
+                  rows={2}
+                  value={editingChannel.description ?? ''}
+                  onChange={(e) =>
+                    setEditingChannel((p) => (p ? { ...p, description: e.target.value } : p))
+                  }
+                  placeholder="Discipline scope, Revit version policy, or source drive info"
+                />
+              </div>
+
+              <div className="form-field">
+                <label>Card Accent Color &amp; 16:9 Artwork</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {CHANNEL_COLORS.map((col) => (
+                    <button
+                      key={col}
+                      type="button"
+                      onClick={() =>
+                        setEditingChannel((p) => (p ? { ...p, cardColor: col } : p))
+                      }
+                      style={{
+                        width: 26,
+                        height: 26,
+                        borderRadius: 6,
+                        background: col,
+                        border:
+                          editingChannel.cardColor === col
+                            ? '2px solid var(--text-primary)'
+                            : '1px solid transparent',
+                      }}
+                    />
+                  ))}
+                  <label className="btn btn-sm" style={{ cursor: 'pointer', marginLeft: 'auto' }}>
+                    <Upload size={13} /> Upload 16:9 Image
+                    <input
+                      type="file"
+                      accept="image/*"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleUploadChannelArt(f);
+                      }}
+                    />
+                  </label>
+                  {editingChannel.cardImageThumbId && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setEditingChannel((p) => (p ? { ...p, cardImageThumbId: null } : p))
+                      }
+                    >
+                      Clear Image
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {groups.length > 0 && (
+                <div className="form-field">
+                  <label>Channel Groups</label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                    {groups.map((grp) => {
+                      const checked = (editingChannel.groupIds ?? []).includes(grp.id);
+                      return (
+                        <label
+                          key={grp.id}
+                          style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 500 }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setEditingChannel((p) => {
+                                if (!p) return p;
+                                const cur = p.groupIds ?? [];
+                                const next = checked
+                                  ? cur.filter((id) => id !== grp.id)
+                                  : [...cur, grp.id];
+                                return { ...p, groupIds: next };
+                              })
+                            }
+                          />
+                          {grp.name}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn" onClick={() => setEditingChannel(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary">
+                Save Channel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Channel Groups Manager Modal */}
+      {showGroupModal && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <div className="modal-header">
+              <strong>Manage Channel Groups</strong>
+              <button className="icon-btn" onClick={() => setShowGroupModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <form onSubmit={handleCreateGroup} style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="input"
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  placeholder="New group name (e.g. Revit, AutoCAD, Standards)"
+                />
+                <button type="submit" className="btn btn-primary">
+                  Add Group
+                </button>
+              </form>
+
+              {groups.length === 0 ? (
+                <p style={{ color: 'var(--text-muted)', margin: 0 }}>No channel groups defined yet.</p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {groups.map((grp) => (
+                    <div
+                      key={grp.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '8px 10px',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 6,
+                      }}
+                    >
+                      <span>{grp.name}</span>
+                      <button
+                        className="btn btn-sm btn-danger"
+                        onClick={() => void dispatchOp('CHANNEL_GROUP_DELETE', { groupId: grp.id })}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button className="btn" onClick={() => setShowGroupModal(false)}>
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

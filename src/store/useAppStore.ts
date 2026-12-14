@@ -1,0 +1,467 @@
+import { v4 as uuidv4 } from 'uuid';
+import { create } from 'zustand';
+import { api, withTokenQuery } from '../api/client';
+import type {
+  AppConfig,
+  CatalogOpType,
+  CatalogState,
+  CatalogStatus,
+  Channel,
+  ContentItem,
+  HostCapabilities,
+  Palette,
+} from '../types/catalog';
+import { enqueuePdfThumbnails } from '../utils/pdfThumbRenderer';
+import { CatalogSearchEngine, type SortDirection, type SortField } from '../utils/searchEngine';
+
+export type MainViewRoute =
+  | { kind: 'home' }
+  | { kind: 'channel'; channelId: string }
+  | { kind: 'palette'; paletteId: string; scope: 'shared' | 'personal' }
+  | { kind: 'stream' }
+  | { kind: 'broken-paths' }
+  | { kind: 'settings' };
+
+export type RightLensTab = 'inspector' | 'related' | 'channel-tools' | 'palette-exporter' | null;
+
+export interface ToastMessage {
+  id: string;
+  text: string;
+  tone: 'info' | 'success' | 'error';
+}
+
+const EMPTY_CATALOG: CatalogState = {
+  schemaVersion: 1,
+  catalogId: 'default',
+  catalogName: 'UCLAssets Shared Catalog',
+  channels: {},
+  channelGroups: {},
+  items: {},
+  comments: {},
+  palettes: {},
+  relatedCategories: [],
+  relatedLinks: {},
+  streamRules: {},
+};
+
+const searchEngine = new CatalogSearchEngine();
+
+interface AppStoreState {
+  loading: boolean;
+  capabilities: HostCapabilities | null;
+  config: AppConfig | null;
+  status: CatalogStatus | null;
+  catalog: CatalogState;
+  personalPalettes: Palette[];
+  theme: 'dark' | 'light';
+  navCollapsed: boolean;
+
+  route: MainViewRoute;
+  activeGroupId: string | null;
+  searchQuery: string;
+  searchScopeChannelId: string | null;
+
+  keyCardPath: Array<{ key: string; value: string }>;
+  tagFilters: Record<string, string[]>;
+  tagMatchMode: Record<string, 'OR' | 'AND'>;
+  onlyFlagged: boolean;
+  onlyBroken: boolean;
+  onlyNeedsThumb: boolean;
+  sortBy: SortField;
+  sortDir: SortDirection;
+  gridZoom: number;
+
+  selectedItemIds: string[];
+  focusedItemId: string | null;
+  rightLens: RightLensTab;
+  showSetupModal: boolean;
+  dragTrayCount: number;
+  toasts: ToastMessage[];
+
+  init: () => Promise<void>;
+  refreshCatalog: () => Promise<void>;
+  setTheme: (theme: 'dark' | 'light') => Promise<void>;
+  toggleNavCollapsed: () => void;
+  setRoute: (route: MainViewRoute) => void;
+  setActiveGroupId: (groupId: string | null) => void;
+  setSearchQuery: (q: string) => void;
+  setSearchScopeChannelId: (channelId: string | null) => void;
+  pushKeyCardFilter: (key: string, value: string) => void;
+  popKeyCardTo: (index: number) => void;
+  toggleTagFilter: (key: string, value: string) => void;
+  toggleKeyMatchMode: (key: string) => void;
+  clearFilters: () => void;
+  setQuickFilter: (flag: 'flagged' | 'broken' | 'needsThumb', val: boolean) => void;
+  setSort: (sortBy: SortField, sortDir?: SortDirection) => void;
+  setGridZoom: (zoom: number) => void;
+  selectItem: (itemId: string, multi?: boolean, rangeItems?: ContentItem[]) => void;
+  setSelectedItemIds: (ids: string[]) => void;
+  clearSelection: () => void;
+  setRightLens: (lens: RightLensTab) => void;
+  setShowSetupModal: (show: boolean) => void;
+
+  dispatchOp: (type: CatalogOpType, payload: Record<string, unknown>) => Promise<void>;
+  connectCatalog: (path: string, createIfMissing?: boolean, catalogName?: string) => Promise<void>;
+  savePersonalPalettes: (palettes: Palette[]) => Promise<void>;
+  addItemsToPalette: (paletteId: string, scope: 'shared' | 'personal', itemIds: string[]) => Promise<void>;
+  sendToDragTray: (itemIds: string[], openTray?: boolean) => Promise<void>;
+  addToast: (text: string, tone?: 'info' | 'success' | 'error') => void;
+  dismissToast: (id: string) => void;
+  getSearchEngine: () => CatalogSearchEngine;
+}
+
+let syncStarted = false;
+
+export const useAppStore = create<AppStoreState>((set, get) => {
+  const applyCatalogSnapshot = (
+    catalog: CatalogState,
+    status: CatalogStatus,
+    personalPalettes?: Palette[]
+  ) => {
+    searchEngine.rebuild(catalog);
+    set((prev) => ({
+      catalog,
+      status,
+      personalPalettes: personalPalettes ?? prev.personalPalettes,
+    }));
+
+    enqueuePdfThumbnails(Object.values(catalog.items), status.readOnly, (itemId, thumbId) => {
+      set((prev) => {
+        const existing = prev.catalog.items[itemId];
+        if (!existing) return prev;
+        const nextItems = {
+          ...prev.catalog.items,
+          [itemId]: {
+            ...existing,
+            thumbnailId: thumbId,
+            thumbnailSource: existing.fileExtension === 'pdf' ? ('pdf' as const) : ('sidecar' as const),
+            thumbnailNeedsReview: false,
+          },
+        };
+        const nextCatalog = { ...prev.catalog, items: nextItems };
+        searchEngine.rebuild(nextCatalog);
+        return { catalog: nextCatalog };
+      });
+    });
+  };
+
+  const startLiveSync = (caps: HostCapabilities) => {
+    if (syncStarted) return;
+    syncStarted = true;
+
+    if (caps.supportsSse) {
+      try {
+        const es = new EventSource(withTokenQuery('/api/events'));
+        es.addEventListener('catalog_updated', () => {
+          void get().refreshCatalog();
+        });
+      } catch {
+        // fallback below
+      }
+    }
+
+    // Periodic sync poll (primary mechanism on PowerShell host; backup on Node host)
+    setInterval(async () => {
+      const currentStatus = get().status;
+      if (!currentStatus?.connected) return;
+      try {
+        const res = await api.syncStatus(currentStatus.revision);
+        if (res.changed) {
+          await get().refreshCatalog();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2800);
+  };
+
+  return {
+    loading: true,
+    capabilities: null,
+    config: null,
+    status: null,
+    catalog: EMPTY_CATALOG,
+    personalPalettes: [],
+    theme: 'dark',
+    navCollapsed: false,
+
+    route: { kind: 'home' },
+    activeGroupId: null,
+    searchQuery: '',
+    searchScopeChannelId: null,
+
+    keyCardPath: [],
+    tagFilters: {},
+    tagMatchMode: {},
+    onlyFlagged: false,
+    onlyBroken: false,
+    onlyNeedsThumb: false,
+    sortBy: 'name',
+    sortDir: 'asc',
+    gridZoom: 3,
+
+    selectedItemIds: [],
+    focusedItemId: null,
+    rightLens: null,
+    showSetupModal: false,
+    dragTrayCount: 0,
+    toasts: [],
+
+    getSearchEngine: () => searchEngine,
+
+    addToast: (text, tone = 'info') => {
+      const id = uuidv4();
+      set((s) => ({ toasts: [...s.toasts, { id, text, tone }] }));
+      setTimeout(() => {
+        get().dismissToast(id);
+      }, 4200);
+    },
+
+    dismissToast: (id) => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    },
+
+    init: async () => {
+      try {
+        const [caps, cfgRes] = await Promise.all([api.health(), api.getConfig()]);
+        const theme = cfgRes.config.theme === 'light' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', theme);
+        set({
+          capabilities: caps,
+          config: cfgRes.config,
+          status: cfgRes.status,
+          theme,
+        });
+
+        if (cfgRes.status.connected) {
+          const catRes = await api.getCatalog();
+          applyCatalogSnapshot(catRes.catalog, catRes.status, catRes.personalPalettes);
+        } else {
+          set({ showSetupModal: true });
+        }
+
+        startLiveSync(caps);
+      } catch (err) {
+        get().addToast(
+          `Startup failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      } finally {
+        set({ loading: false });
+      }
+    },
+
+    refreshCatalog: async () => {
+      try {
+        const res = await api.getCatalog();
+        applyCatalogSnapshot(res.catalog, res.status, res.personalPalettes);
+      } catch {
+        // ignore
+      }
+    },
+
+    setTheme: async (theme) => {
+      document.documentElement.setAttribute('data-theme', theme);
+      set({ theme });
+      try {
+        const res = await api.setTheme(theme);
+        set({ config: res.config });
+      } catch {
+        // ignore
+      }
+    },
+
+    toggleNavCollapsed: () => set((s) => ({ navCollapsed: !s.navCollapsed })),
+
+    setRoute: (route) => {
+      set((prev) => ({
+        route,
+        keyCardPath: [],
+        tagFilters: {},
+        onlyFlagged: false,
+        onlyBroken: false,
+        onlyNeedsThumb: false,
+        selectedItemIds: [],
+        focusedItemId: null,
+        searchScopeChannelId: route.kind === 'channel' ? route.channelId : null,
+        rightLens:
+          route.kind === 'palette'
+            ? prev.rightLens === 'palette-exporter'
+              ? 'palette-exporter'
+              : null
+            : prev.rightLens === 'palette-exporter'
+              ? null
+              : prev.rightLens,
+      }));
+    },
+
+    setActiveGroupId: (groupId) => set({ activeGroupId: groupId }),
+    setSearchQuery: (q) => set({ searchQuery: q }),
+    setSearchScopeChannelId: (channelId) => set({ searchScopeChannelId: channelId }),
+
+    pushKeyCardFilter: (key, value) => {
+      set((s) => {
+        const nextFilters = { ...s.tagFilters, [key]: [value] };
+        const nextPath = [...s.keyCardPath.filter((k) => k.key !== key), { key, value }];
+        return { tagFilters: nextFilters, keyCardPath: nextPath };
+      });
+    },
+
+    popKeyCardTo: (index) => {
+      set((s) => {
+        if (index < 0) {
+          const nextFilters = { ...s.tagFilters };
+          for (const step of s.keyCardPath) delete nextFilters[step.key];
+          return { keyCardPath: [], tagFilters: nextFilters };
+        }
+        const keep = s.keyCardPath.slice(0, index + 1);
+        const dropped = s.keyCardPath.slice(index + 1);
+        const nextFilters = { ...s.tagFilters };
+        for (const step of dropped) delete nextFilters[step.key];
+        return { keyCardPath: keep, tagFilters: nextFilters };
+      });
+    },
+
+    toggleTagFilter: (key, value) => {
+      set((s) => {
+        const current = s.tagFilters[key] ?? [];
+        const exists = current.includes(value);
+        const nextVals = exists ? current.filter((v) => v !== value) : [...current, value];
+        const nextFilters = { ...s.tagFilters };
+        if (nextVals.length === 0) delete nextFilters[key];
+        else nextFilters[key] = nextVals;
+        return { tagFilters: nextFilters };
+      });
+    },
+
+    toggleKeyMatchMode: (key) => {
+      set((s) => ({
+        tagMatchMode: {
+          ...s.tagMatchMode,
+          [key]: s.tagMatchMode[key] === 'AND' ? 'OR' : 'AND',
+        },
+      }));
+    },
+
+    clearFilters: () =>
+      set({
+        tagFilters: {},
+        keyCardPath: [],
+        onlyFlagged: false,
+        onlyBroken: false,
+        onlyNeedsThumb: false,
+        searchQuery: '',
+      }),
+
+    setQuickFilter: (flag, val) => {
+      if (flag === 'flagged') set({ onlyFlagged: val });
+      else if (flag === 'broken') set({ onlyBroken: val });
+      else set({ onlyNeedsThumb: val });
+    },
+
+    setSort: (sortBy, sortDir) => {
+      set((s) => ({
+        sortBy,
+        sortDir: sortDir ?? (s.sortBy === sortBy && s.sortDir === 'asc' ? 'desc' : 'asc'),
+      }));
+    },
+
+    setGridZoom: (zoom) => set({ gridZoom: Math.min(5, Math.max(1, zoom)) }),
+
+    selectItem: (itemId, multi = false) => {
+      set((s) => {
+        if (multi) {
+          const exists = s.selectedItemIds.includes(itemId);
+          const next = exists
+            ? s.selectedItemIds.filter((id) => id !== itemId)
+            : [...s.selectedItemIds, itemId];
+          return {
+            selectedItemIds: next,
+            focusedItemId: next.length > 0 ? itemId : null,
+            rightLens: s.rightLens ?? (next.length > 0 ? 'inspector' : null),
+          };
+        }
+        return {
+          selectedItemIds: [itemId],
+          focusedItemId: itemId,
+          rightLens:
+            s.rightLens === 'related' || s.rightLens === 'channel-tools'
+              ? s.rightLens
+              : 'inspector',
+        };
+      });
+    },
+
+    setSelectedItemIds: (ids) =>
+      set({ selectedItemIds: ids, focusedItemId: ids[0] ?? null }),
+
+    clearSelection: () => set({ selectedItemIds: [], focusedItemId: null }),
+
+    setRightLens: (lens) => set({ rightLens: lens }),
+
+    setShowSetupModal: (show) => set({ showSetupModal: show }),
+
+    dispatchOp: async (type, payload) => {
+      const res = await api.postOp(type, payload);
+      applyCatalogSnapshot(res.catalog, res.status);
+    },
+
+    connectCatalog: async (catalogPath, createIfMissing = true, catalogName) => {
+      const res = await api.connectCatalog(catalogPath, createIfMissing, catalogName);
+      set({ config: res.config, showSetupModal: false });
+      applyCatalogSnapshot(res.catalog, res.status, res.personalPalettes);
+      get().addToast(`Connected to ${res.status.catalogName}`, 'success');
+    },
+
+    savePersonalPalettes: async (palettes) => {
+      const res = await api.savePersonalPalettes(palettes);
+      set({ personalPalettes: res.palettes });
+    },
+
+    addItemsToPalette: async (paletteId, scope, itemIds) => {
+      if (itemIds.length === 0) return;
+      if (scope === 'personal') {
+        const current = get().personalPalettes;
+        const target = current.find((p) => p.id === paletteId);
+        if (!target) return;
+        const merged = Array.from(new Set([...target.itemIds, ...itemIds])).slice(0, 200);
+        const next = current.map((p) =>
+          p.id === paletteId ? { ...p, itemIds: merged, updatedAt: new Date().toISOString() } : p
+        );
+        await get().savePersonalPalettes(next);
+        get().addToast(`Added ${itemIds.length} item(s) to ${target.name}`, 'success');
+      } else {
+        await get().dispatchOp('PALETTE_ITEMS_UPDATE', {
+          paletteId,
+          addIds: itemIds,
+        });
+        const palName = get().catalog.palettes[paletteId]?.name ?? 'Palette';
+        get().addToast(`Added ${itemIds.length} item(s) to ${palName}`, 'success');
+      }
+    },
+
+    sendToDragTray: async (itemIds, openTray = false) => {
+      const validIds = itemIds.filter((id) => get().catalog.items[id]?.itemType === 'file');
+      if (validIds.length === 0) {
+        get().addToast('Only file items can be sent to the Drag Tray.', 'error');
+        return;
+      }
+      const res = await api.updateDragTray(validIds, 'add');
+      set({ dragTrayCount: res.itemIds.length });
+      if (openTray) {
+        const openRes = await api.openDragTray(res.itemIds);
+        if (!openRes.supported && openRes.message) {
+          get().addToast(openRes.message, 'info');
+        }
+      } else {
+        get().addToast(`Pinned ${validIds.length} file(s) to Drag Tray`, 'success');
+      }
+    },
+  };
+});
+
+export function getSortedChannels(catalog: CatalogState, groupId?: string | null): Channel[] {
+  return Object.values(catalog.channels)
+    .filter((ch) => !groupId || ch.groupIds.includes(groupId))
+    .sort((a, b) => a.title.localeCompare(b.title));
+}

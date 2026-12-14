@@ -1,0 +1,162 @@
+{
+  "Uuid": "a9d0b1e2-6c44-4d9f-b85a-202612140001",
+  "IsCustomNode": false,
+  "Description": "UCLAssets Batch Revit Thumbnail Exporter — exports 1024px sidecar JPEGs for .rvt Drafting Views and .rfa Families without modifying source files or installing add-ins.",
+  "Name": "UCLAssets_BatchThumbnails",
+  "ElementResolver": {
+    "ResolutionMap": {}
+  },
+  "Inputs": [],
+  "Outputs": [],
+  "Nodes": [
+    {
+      "ConcreteType": "CoreNodeModels.Input.Directory, CoreNodeModels",
+      "HintPath": "",
+      "InputValue": "C:\\Path\\To\\RevitLibrary",
+      "NodeType": "ExtensionNode",
+      "Id": "11111111-1111-1111-1111-111111111111",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "11111111-1111-1111-1111-111111111112",
+          "Name": "",
+          "Description": "Directory",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Source folder containing .rvt or .rfa files"
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "InputValue": "",
+      "Id": "22222222-2222-2222-2222-222222222221",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "22222222-2222-2222-2222-222222222222",
+          "Name": "",
+          "Description": "String",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Optional Output Folder (leave blank to write sidecar .jpg alongside source file)"
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.DoubleInput, CoreNodeModels",
+      "NodeType": "NumberInputNode",
+      "NumberType": "Integer",
+      "InputValue": 1024,
+      "Id": "33333333-3333-3333-3333-333333333331",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "33333333-3333-3333-3333-333333333332",
+          "Name": "",
+          "Description": "Int",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Thumbnail Pixel Width"
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "InputValue": false,
+      "Id": "44444444-4444-4444-4444-444444444441",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "44444444-4444-4444-4444-444444444442",
+          "Name": "",
+          "Description": "Boolean",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Run Batch Export"
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "InputValue": false,
+      "Id": "55555555-5555-5555-5555-555555555551",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "55555555-5555-5555-5555-555555555552",
+          "Name": "",
+          "Description": "Boolean",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Overwrite Existing Sidecar JPEGs"
+    },
+    {
+      "ConcreteType": "PythonNodeModels.PythonNode, PythonNodeModels",
+      "Code": "# Paste contents of Export-UCLAssetsThumbnails.py or run via Dynamo Python node\nOUT = 'Load Export-UCLAssetsThumbnails.py into this node'",
+      "Engine": "CPython3",
+      "VariableInputPorts": true,
+      "NodeType": "PythonScriptNode",
+      "Id": "66666666-6666-6666-6666-666666666661",
+      "Inputs": [
+        { "Id": "66666666-6666-6666-6666-666666666662", "Name": "IN[0]", "Description": "Input #0", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false },
+        { "Id": "66666666-6666-6666-6666-666666666663", "Name": "IN[1]", "Description": "Input #1", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false },
+        { "Id": "66666666-6666-6666-6666-666666666664", "Name": "IN[2]", "Description": "Input #2", "UsingDefaultValue": false,
+          "Level": 2, "UseLevels": false, "KeepListStructure": false },
+        { "Id": "66666666-6666-6666-6666-666666666665", "Name": "IN[3]", "Description": "Input #3", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false },
+        { "Id": "66666666-6666-6666-6666-666666666666", "Name": "IN[4]", "Description": "Input #4", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false }
+      ],
+      "Outputs": [
+        { "Id": "66666666-6666-6666-6666-666666666667", "Name": "OUT", "Description": "Result of the python script", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false }
+      ],
+      "Replication": "Disabled",
+      "Description": "Runs UCLAssets batch Revit thumbnail export"
+    }
+  ],
+  "Connectors": [
+    { "Start": "11111111-1111-1111-1111-111111111112", "End": "66666666-6666-6666-6666-666666666662", "Id": "c1" },
+    { "Start": "22222222-2222-2222-2222-222222222222", "End": "66666666-6666-6666-6666-666666666663", "Id": "c2" },
+    { "Start": "33333333-3333-3333-3333-333333333332", "End": "66666666-6666-6666-6666-666666666664", "Id": "c3" },
+    { "Start": "44444444-4444-4444-4444-444444444442", "End": "66666666-6666-6666-6666-666666666665", "Id": "c4" },
+    { "Start": "55555555-5555-5555-5555-555555555552", "End": "66666666-6666-6666-6666-666666666666", "Id": "c5" }
+  ],
+  "Dependencies": [],
+  "View": {
+    "Dynamo": {
+      "ScaleFactor": 1.0,
+      "HasRunWithoutCrash": true,
+      "IsVisibleInDynamoLibrary": true,
+      "Version": "2.16.0.0",
+      "RunType": "Manual",
+      "RunPeriod": "1000"
+    },
+    "NodeViews": [
+      { "ShowGeometry": true, "Name": "Source Library Folder", "Id": "11111111-1111-1111-1111-111111111111", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 100 },
+      { "ShowGeometry": true, "Name": "Optional Output Folder", "Id": "22222222-2222-2222-2222-222222222221", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 210 },
+      { "ShowGeometry": true, "Name": "Pixel Width (1024)", "Id": "33333333-3333-3333-3333-333333333331", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 310 },
+      { "ShowGeometry": true, "Name": "Run Export", "Id": "44444444-4444-4444-4444-444444444441", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 410 },
+      { "ShowGeometry": true, "Name": "Overwrite Existing", "Id": "55555555-5555-5555-5555-555555555551", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 510 },
+      { "ShowGeometry": true, "Name": "Export-UCLAssetsThumbnails", "Id": "66666666-6666-6666-6666-666666666661", "IsSetAsInput": false, "IsSetAsOutput": true, "Excluded": false, "X": 460, "Y": 240 }
+    ]
+  }
+}

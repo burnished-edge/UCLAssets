@@ -1,0 +1,378 @@
+#requires -Version 5.1
+# UCLAssets Non-Destructive Indexer, Path Repair, and Stream Sync (Pure PowerShell 5.1)
+
+function Normalize-ComparePath {
+    param([string]$PathStr)
+    if ([string]::IsNullOrWhiteSpace($PathStr)) { return '' }
+    return ([regex]::Replace($PathStr.Trim(), '[\\/]+', '\')).ToLowerInvariant()
+}
+
+function Convert-GlobToRegex {
+    param([string]$Glob)
+    $esc = [regex]::Escape($Glob.Trim())
+    $esc = $esc.Replace('\*\*', '::DS::').Replace('\*', '[^/\\]*').Replace('\?', '[^/\\]').Replace('::DS::', '.*')
+    return "^$esc$"
+}
+
+function Test-ShouldIncludeFile {
+    param([string]$FileName, [string]$RelPath, [string[]]$IncludeGlobs, [string[]]$ExcludeGlobs)
+    if ($FileName -match '\.\d{4}\.(rvt|rfa|rte|rft)$') { return $false }
+    if ($FileName.StartsWith('~$') -or $FileName -eq 'Thumbs.db' -or $FileName -eq '.DS_Store') { return $false }
+
+    if ($ExcludeGlobs) {
+        foreach ($g in $ExcludeGlobs) {
+            if ([string]::IsNullOrWhiteSpace($g)) { continue }
+            $pat = Convert-GlobToRegex $g
+            if ($FileName -imatch $pat -or $RelPath -imatch $pat) { return $false }
+        }
+    }
+    $validInc = @($IncludeGlobs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($validInc.Count -gt 0) {
+        foreach ($g in $validInc) {
+            $pat = Convert-GlobToRegex $g
+            if ($FileName -imatch $pat -or $RelPath -imatch $pat) { return $true }
+        }
+        return $false
+    }
+    return $true
+}
+
+function Invoke-IndexPathsIntoChannel {
+    param($Ctx, $Options)
+    Sync-CatalogStore -Ctx $Ctx | Out-Null
+    $channelId = [string]$Options['channelId']
+    if (-not $Ctx.State['channels'].ContainsKey($channelId)) { throw "Channel not found: $channelId" }
+
+    $mode = if ($Options['folderTagMode']) { [string]$Options['folderTagMode'] } else { 'folder_key' }
+    $depthMap = Ensure-ArrayList $Options['depthKeyMap']
+    $incGlobs = @((Ensure-ArrayList $Options['includeGlobs']) | ForEach-Object { [string]$_ })
+    $excGlobs = @((Ensure-ArrayList $Options['excludeGlobs']) | ForEach-Object { [string]$_ })
+    $skipDups = if ($Options.ContainsKey('skipDuplicates')) { [bool]$Options['skipDuplicates'] } else { $true }
+    $updateExisting = [bool]$Options['updateExisting']
+    $staticTags = Ensure-Hashtable $Options['staticTags']
+
+    $existingByPath = @{}
+    foreach ($item in $Ctx.State['items'].Values) {
+        if ([string]$item['channelId'] -eq $channelId -and [string]$item['itemType'] -eq 'file') {
+            $existingByPath[(Normalize-ComparePath ([string]$item['filePath']))] = $item
+        }
+    }
+
+    $candidates = New-Object System.Collections.ArrayList
+    $errors = New-Object System.Collections.ArrayList
+    $aecPrimary = @('.rvt', '.rfa', '.rte', '.rft', '.dwg', '.dxf', '.skp', '.3dm', '.ifc')
+    $sidecarImgExts = @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp')
+
+    foreach ($rawP in (Ensure-ArrayList $Options['paths'])) {
+        $trimmed = ([string]$rawP).Trim()
+        if (-not $trimmed) { continue }
+        $resolved = [System.IO.Path]::GetFullPath($trimmed)
+        if ([System.IO.File]::Exists($resolved)) {
+            $fn = [System.IO.Path]::GetFileName($resolved)
+            if (Test-ShouldIncludeFile $fn $fn $incGlobs $excGlobs) {
+                [void]$candidates.Add(@{ filePath = $resolved; relSegments = @() })
+            }
+        } elseif ([System.IO.Directory]::Exists($resolved)) {
+            $rootName = [System.IO.Path]::GetFileName($resolved)
+            $walk = $null
+            $walk = {
+                param([string]$dir, [string[]]$segs)
+                $dirLeaf = [System.IO.Path]::GetFileName($dir).ToLowerInvariant()
+                if ($dirLeaf -eq 'thumbnails' -or $dirLeaf -eq '.thumbs') { return }
+                try { $files = [System.IO.Directory]::GetFiles($dir) } catch { return }
+                try { $dirs = [System.IO.Directory]::GetDirectories($dir) } catch { $dirs = @() }
+
+                $aecStems = @{}
+                foreach ($f in $files) {
+                    $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+                    if ($aecPrimary -contains $ext) {
+                        $aecStems[[System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()] = $true
+                    }
+                }
+                foreach ($f in $files) {
+                    $fn = [System.IO.Path]::GetFileName($f)
+                    if ($fn.StartsWith('.uclassets')) { continue }
+                    $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+                    $stem = [System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()
+                    if (($sidecarImgExts -contains $ext) -and $aecStems.ContainsKey($stem)) { continue }
+                    $rel = if ($segs.Count -gt 0) { "$($segs -join '/')/$fn" } else { $fn }
+                    if (Test-ShouldIncludeFile $fn $rel $incGlobs $excGlobs) {
+                        [void]$candidates.Add(@{ filePath = $f; relSegments = @($rootName) + $segs })
+                    }
+                }
+                foreach ($d in $dirs) {
+                    $dn = [System.IO.Path]::GetFileName($d)
+                    if (-not $dn.StartsWith('.uclassets')) { & $walk $d ($segs + @($dn)) }
+                }
+            }
+            & $walk $resolved @()
+        } else {
+            [void]$errors.Add("Path not found: $trimmed")
+        }
+    }
+
+    $toUpsert = New-Object System.Collections.ArrayList
+    $added = 0; $updated = 0; $skipped = 0
+    $now = [DateTime]::UtcNow.ToString('o')
+
+    foreach ($cand in $candidates) {
+        $fp = [string]$cand.filePath
+        $norm = Normalize-ComparePath $fp
+        $existing = $existingByPath[$norm]
+        if ($null -ne $existing -and $skipDups -and -not $updateExisting) {
+            $skipped++
+            continue
+        }
+        try { $fi = New-Object System.IO.FileInfo($fp) } catch {
+            [void]$errors.Add("Cannot stat $fp")
+            continue
+        }
+
+        $extInfo = Get-AssetMetadataAndThumb -Ctx $Ctx -FilePath $fp
+        $folderTags = @{}
+        $segs = @($cand.relSegments)
+        $subSegs = if ($segs.Count -gt 1) { $segs[1..($segs.Count - 1)] } else { $segs }
+        if ($mode -eq 'folder_key' -and $subSegs.Count -gt 0) {
+            $folderTags['Folder'] = $subSegs
+        } elseif ($mode -eq 'depth_map' -and $subSegs.Count -gt 0) {
+            for ($idx = 0; $idx -lt $subSegs.Count; $idx++) {
+                $k = if ($idx -lt $depthMap.Count -and -not [string]::IsNullOrWhiteSpace([string]$depthMap[$idx])) { ([string]$depthMap[$idx]).Trim() } else { 'Folder' }
+                if (-not $folderTags.ContainsKey($k)) { $folderTags[$k] = New-Object System.Collections.ArrayList }
+                [void]$folderTags[$k].Add($subSegs[$idx])
+            }
+        }
+
+        $merged = @{}
+        foreach ($srcMap in @($(if ($existing) { $existing['tags'] } else { $null }), $folderTags, $extInfo.autoTags, $staticTags)) {
+            if ($srcMap -is [System.Collections.IDictionary]) {
+                foreach ($k in $srcMap.Keys) {
+                    if (-not $merged.ContainsKey($k)) { $merged[$k] = New-Object System.Collections.ArrayList }
+                    foreach ($v in (Ensure-ArrayList $srcMap[$k])) { [void]$merged[$k].Add($v) }
+                }
+            }
+        }
+
+        $ext = [System.IO.Path]::GetExtension($fp).TrimStart('.').ToLowerInvariant()
+        $disp = [System.IO.Path]::GetFileNameWithoutExtension($fp)
+
+        if ($null -ne $existing) {
+            $isCustom = ([string]$existing['thumbnailSource'] -eq 'custom')
+            $itemObj = @{
+                id                   = $existing['id']
+                channelId            = $channelId
+                displayName          = $existing['displayName']
+                filePath             = $fp
+                fileExtension        = $ext
+                fileSize             = $fi.Length
+                fileModifiedAt       = $fi.LastWriteTimeUtc.ToString('o')
+                itemType             = 'file'
+                thumbnailId          = if ($isCustom) { $existing['thumbnailId'] } elseif ($extInfo.thumbId) { $extInfo.thumbId } else { $existing['thumbnailId'] }
+                thumbnailSource      = if ($isCustom) { 'custom' } else { $extInfo.thumbSource }
+                thumbnailNeedsReview = if ($isCustom) { $false } else { $extInfo.needsReview }
+                status               = 'valid'
+                isFlagged            = [bool]$existing['isFlagged']
+                tags                 = (Normalize-TagMap $merged)
+                metadata             = $extInfo.metadata
+                createdAt            = $existing['createdAt']
+                updatedAt            = $now
+            }
+            [void]$toUpsert.Add($itemObj)
+            $updated++
+        } else {
+            $itemObj = @{
+                id                   = [Guid]::NewGuid().ToString()
+                channelId            = $channelId
+                displayName          = $disp
+                filePath             = $fp
+                fileExtension        = $ext
+                fileSize             = $fi.Length
+                fileModifiedAt       = $fi.LastWriteTimeUtc.ToString('o')
+                itemType             = 'file'
+                thumbnailId          = $extInfo.thumbId
+                thumbnailSource      = $extInfo.thumbSource
+                thumbnailNeedsReview = $extInfo.needsReview
+                status               = 'valid'
+                isFlagged            = $false
+                tags                 = (Normalize-TagMap $merged)
+                metadata             = $extInfo.metadata
+                createdAt            = $now
+                updatedAt            = $now
+            }
+            [void]$toUpsert.Add($itemObj)
+            $existingByPath[$norm] = $itemObj
+            $added++
+        }
+    }
+
+    for ($i = 0; $i -lt $toUpsert.Count; $i += 250) {
+        $batch = New-Object System.Collections.ArrayList
+        $end = [Math]::Min($i + 250, $toUpsert.Count)
+        for ($j = $i; $j -lt $end; $j++) { [void]$batch.Add($toUpsert[$j]) }
+        Add-CatalogOp -Ctx $Ctx -Type 'ITEMS_UPSERT' -Payload @{ items = $batch } | Out-Null
+    }
+
+    return @{
+        added             = $added
+        updated           = $updated
+        skippedDuplicates = $skipped
+        errors            = $errors
+        items             = $toUpsert
+    }
+}
+
+function Invoke-VerifyAllPaths {
+    param($Ctx, [string]$ChannelId = '')
+    Sync-CatalogStore -Ctx $Ctx | Out-Null
+    $updates = New-Object System.Collections.ArrayList
+    $checked = 0; $broken = 0; $repaired = 0
+
+    foreach ($item in $Ctx.State['items'].Values) {
+        if ([string]$item['itemType'] -ne 'file') { continue }
+        if ($ChannelId -and [string]$item['channelId'] -ne $ChannelId) { continue }
+        $checked++
+        $exists = [System.IO.File]::Exists([string]$item['filePath'])
+        $nextStatus = if ($exists) { 'valid' } else { 'broken_path' }
+        if (-not $exists) { $broken++ }
+        if ([string]$item['status'] -ne $nextStatus) {
+            if ([string]$item['status'] -eq 'broken_path' -and $nextStatus -eq 'valid') { $repaired++ }
+            [void]$updates.Add(@{ itemId = $item['id']; status = $nextStatus })
+        }
+    }
+
+    if ($updates.Count -gt 0) {
+        Add-CatalogOp -Ctx $Ctx -Type 'STATUS_BULK_UPDATE' -Payload @{ updates = $updates } | Out-Null
+    }
+    return @{ checked = $checked; brokenCount = $broken; repairedCount = $repaired }
+}
+
+function Get-PathReplacePreview {
+    param($Ctx, $Params)
+    Sync-CatalogStore -Ctx $Ctx | Out-Null
+    $find = [string]$Params['find']
+    $replace = [string]$Params['replace']
+    $rows = New-Object System.Collections.ArrayList
+    if ([string]::IsNullOrEmpty($find)) { return $rows }
+
+    $ci = if ($Params.ContainsKey('caseInsensitive')) { [bool]$Params['caseInsensitive'] } else { $true }
+    $opts = if ($ci) { [System.Text.RegularExpressions.RegexOptions]::IgnoreCase } else { [System.Text.RegularExpressions.RegexOptions]::None }
+    $re = New-Object System.Text.RegularExpressions.Regex([regex]::Escape($find), $opts)
+    $chFilter = [string]$Params['channelId']
+    $onlyBroken = [bool]$Params['onlyBroken']
+
+    foreach ($item in $Ctx.State['items'].Values) {
+        if ([string]$item['itemType'] -ne 'file') { continue }
+        if ($chFilter -and [string]$item['channelId'] -ne $chFilter) { continue }
+        if ($onlyBroken -and [string]$item['status'] -ne 'broken_path') { continue }
+        $old = [string]$item['filePath']
+        if (-not $re.IsMatch($old)) { continue }
+        $newPath = $re.Replace($old, $replace)
+        if ($newPath -eq $old) { continue }
+        [void]$rows.Add(@{
+            itemId             = $item['id']
+            channelId          = $item['channelId']
+            displayName        = $item['displayName']
+            oldPath            = $old
+            newPath            = $newPath
+            targetExistsOnDisk = [System.IO.File]::Exists($newPath)
+        })
+    }
+    return $rows
+}
+
+function Invoke-PathReplaceApply {
+    param($Ctx, $Params)
+    $rows = Get-PathReplacePreview -Ctx $Ctx -Params $Params
+    $updates = New-Object System.Collections.ArrayList
+    $validCount = 0
+    foreach ($r in $rows) {
+        if ($r.targetExistsOnDisk) { $validCount++ }
+        [void]$updates.Add(@{
+            itemId  = $r.itemId
+            newPath = $r.newPath
+            status  = if ($r.targetExistsOnDisk) { 'valid' } else { 'broken_path' }
+        })
+    }
+    if ($updates.Count -gt 0) {
+        Add-CatalogOp -Ctx $Ctx -Type 'PATHS_BULK_REPLACE' -Payload @{ updates = $updates } | Out-Null
+    }
+    return @{ updatedCount = $updates.Count; validCount = $validCount }
+}
+
+function Invoke-SyncStreamRule {
+    param($Ctx, [string]$RuleId)
+    Sync-CatalogStore -Ctx $Ctx | Out-Null
+    if (-not $Ctx.State['streamRules'].ContainsKey($RuleId)) { throw "Stream rule not found: $RuleId" }
+    $rule = $Ctx.State['streamRules'][$RuleId]
+    $rootPath = [string]$rule['rootPath']
+    if (-not [System.IO.Directory]::Exists($rootPath)) { throw "Stream root folder missing: $rootPath" }
+
+    $scanRes = Invoke-IndexPathsIntoChannel -Ctx $Ctx -Options @{
+        channelId      = $rule['channelId']
+        paths          = @($rootPath)
+        includeGlobs   = $rule['includeGlobs']
+        excludeGlobs   = $rule['excludeGlobs']
+        folderTagMode  = $rule['folderTagMode']
+        depthKeyMap    = $rule['depthKeyMap']
+        staticTags     = $rule['staticTags']
+        skipDuplicates = $true
+    }
+
+    $rootNorm = Normalize-ComparePath ([System.IO.Path]::GetFullPath($rootPath))
+    $brokenUpdates = New-Object System.Collections.ArrayList
+    $brokenCount = 0
+    foreach ($item in $Ctx.State['items'].Values) {
+        if ([string]$item['channelId'] -ne [string]$rule['channelId'] -or [string]$item['itemType'] -ne 'file') { continue }
+        $itemNorm = Normalize-ComparePath ([string]$item['filePath'])
+        if (-not $itemNorm.StartsWith($rootNorm)) { continue }
+        $exists = [System.IO.File]::Exists([string]$item['filePath'])
+        if (-not $exists -and [string]$item['status'] -ne 'broken_path') {
+            $brokenCount++
+            [void]$brokenUpdates.Add(@{ itemId = $item['id']; status = 'broken_path' })
+        } elseif ($exists -and [string]$item['status'] -eq 'broken_path') {
+            [void]$brokenUpdates.Add(@{ itemId = $item['id']; status = 'valid' })
+        }
+    }
+    if ($brokenUpdates.Count -gt 0) {
+        Add-CatalogOp -Ctx $Ctx -Type 'STATUS_BULK_UPDATE' -Payload @{ updates = $brokenUpdates } | Out-Null
+    }
+
+    $summary = @{ added = $scanRes.added; updated = $scanRes.updated; broken = $brokenCount }
+    $rule['lastSyncedAt'] = [DateTime]::UtcNow.ToString('o')
+    $rule['lastResult'] = $summary
+    Add-CatalogOp -Ctx $Ctx -Type 'STREAM_RULE_UPSERT' -Payload @{ rule = $rule } | Out-Null
+    return $summary
+}
+
+function Get-UrlMetadataInfo {
+    param($Ctx, [string]$RawUrl)
+    $norm = if ($RawUrl.Trim() -match '^https?://') { $RawUrl.Trim() } else { "https://$($RawUrl.Trim())" }
+    $title = $norm
+    $faviconUrl = $null
+    $thumbId = $null
+    try {
+        $uri = New-Object System.Uri($norm)
+        $title = $uri.Host
+        $faviconUrl = "$($uri.Scheme)://$($uri.Authority)/favicon.ico"
+        $wc = New-Object System.Net.WebClient
+        $wc.Headers.Add('User-Agent', 'UCLAssets/1.0')
+        $html = $wc.DownloadString($uri)
+        if ($html -match '(?is)<title[^>]*>(.*?)</title>') {
+            $t = [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($matches[1], '\s+', ' ')).Trim())
+            if ($t) { $title = $t }
+        }
+        if ($html -match '(?i)<link[^>]+rel=["''][^"'']*icon[^"'']*["''][^>]+href=["'']([^"'']+)["'']') {
+            $faviconUrl = (New-Object System.Uri($uri, $matches[1])).AbsoluteUri
+        }
+        if (-not $Ctx.ReadOnly -and $faviconUrl) {
+            try {
+                $ib = $wc.DownloadData($faviconUrl)
+                if ($ib.Length -gt 0 -and $ib.Length -lt 2097152) {
+                    $rast = ConvertTo-ThumbJpegBytes $ib
+                    $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
+                }
+            } catch {}
+        }
+        $wc.Dispose()
+    } catch {}
+    return @{ url = $norm; title = $title; faviconUrl = $faviconUrl; thumbnailId = $thumbId }
+}
