@@ -13,10 +13,11 @@ A visual-first, non-destructive AEC/BIM content library manager for Revit, AutoC
 ## Quick Start on Windows (Zero Install, Zero `.exe`)
 
 1. Download or clone this repository to a folder or shared network drive (no Node.js needed on Windows—the prebuilt UI lives in `windows/web/`).
-2. Double-click **`windows\Launch-UCLAssets.vbs`** (or `windows\Launch-UCLAssets.cmd` for console diagnostics).
+2. Double-click **`windows\Launch-UCLAssets.cmd`** (recommended; works reliably even when Windows Script Host `.vbs` execution is restricted on Windows 11 or corporate policies), or use **`windows\Launch-UCLAssets.vbs`** for a windowless launch.
 3. On first launch, enter or browse to your **Shared Catalog Folder** (e.g. `\\Server01\UCLA-BIM\.uclassets`) and click **Connect & Open Catalog**.
    - **Pre-seeding for your whole team:** Copy `uclassets.config.example.json` to `uclassets.config.json` in the repo root and set `"sharedCatalogPath"` so every teammate connects automatically on first launch.
    - You can change or test the Shared Catalog Path anytime under **Settings → Change / Set Catalog Path**.
+4. If the browser does not open or an error occurs, check `%LOCALAPPDATA%\UCLAssets\startup.log` (and `launcher.log` when launching via `.vbs`) for diagnostics.
 
 ### Dragging Families/Blocks Directly into Revit, AutoCAD, or Rhino
 1. Select one or more files in UCLAssets and click **Drag Tray** in the top bar (or right-click → **Send to Drag Tray**).

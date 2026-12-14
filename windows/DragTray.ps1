@@ -27,7 +27,7 @@ function ConvertTo-MutableTrayObj {
     if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
         $list = New-Object System.Collections.ArrayList
         foreach ($item in $Value) { [void]$list.Add((ConvertTo-MutableTrayObj $item)) }
-        return $list
+        return ,$list
     }
     return $Value
 }

@@ -30,7 +30,7 @@ function ConvertTo-MutablePsObject {
         foreach ($item in $Value) {
             [void]$list.Add((ConvertTo-MutablePsObject $item))
         }
-        return $list
+        return ,$list
     }
     return $Value
 }
@@ -117,13 +117,13 @@ function Ensure-Hashtable {
 function Ensure-ArrayList {
     param($Obj)
     $list = New-Object System.Collections.ArrayList
-    if ($null -eq $Obj) { return $list }
+    if ($null -eq $Obj) { return ,$list }
     if ($Obj -is [System.Collections.IEnumerable] -and -not ($Obj -is [string])) {
         foreach ($x in $Obj) { [void]$list.Add($x) }
     } else {
         [void]$list.Add($Obj)
     }
-    return $list
+    return ,$list
 }
 
 function Normalize-TagMap {
@@ -190,8 +190,8 @@ function Invoke-ApplyCatalogOp {
                     $State['relatedLinks'].Remove($lid)
                 }
             }
-            foreach ($pid in @($State['palettes'].Keys)) {
-                $pal = $State['palettes'][$pid]
+            foreach ($palId in @($State['palettes'].Keys)) {
+                $pal = $State['palettes'][$palId]
                 $kept = New-Object System.Collections.ArrayList
                 foreach ($x in (Ensure-ArrayList $pal['itemIds'])) {
                     if (-not $deletedIds.ContainsKey([string]$x)) { [void]$kept.Add($x) }
@@ -250,8 +250,8 @@ function Invoke-ApplyCatalogOp {
                     $State['relatedLinks'].Remove($lid)
                 }
             }
-            foreach ($pid in @($State['palettes'].Keys)) {
-                $pal = $State['palettes'][$pid]
+            foreach ($palId in @($State['palettes'].Keys)) {
+                $pal = $State['palettes'][$palId]
                 $kept = New-Object System.Collections.ArrayList
                 foreach ($x in (Ensure-ArrayList $pal['itemIds'])) {
                     if (-not $removeMap.ContainsKey([string]$x)) { [void]$kept.Add($x) }
@@ -329,9 +329,9 @@ function Invoke-ApplyCatalogOp {
             $State['palettes'][[string]$pal['id']] = $pal
         }
         'PALETTE_ITEMS_UPDATE' {
-            $pid = [string]$payload['paletteId']
-            if (-not $State['palettes'].ContainsKey($pid)) { return }
-            $pal = $State['palettes'][$pid]
+            $palId = [string]$payload['paletteId']
+            if (-not $State['palettes'].ContainsKey($palId)) { return }
+            $pal = $State['palettes'][$palId]
             $removeSet = @{}
             foreach ($r in (Ensure-ArrayList $payload['removeIds'])) { $removeSet[[string]$r] = $true }
             $nextIds = New-Object System.Collections.ArrayList
@@ -361,8 +361,8 @@ function Invoke-ApplyCatalogOp {
             $pal['updatedAt'] = $ts
         }
         'PALETTE_DELETE' {
-            $pid = [string]$payload['paletteId']
-            if ($pid) { $State['palettes'].Remove($pid) }
+            $palId = [string]$payload['paletteId']
+            if ($palId) { $State['palettes'].Remove($palId) }
         }
         'RELATED_CATEGORY_UPSERT' {
             $cat = Ensure-Hashtable $payload['category']
@@ -535,7 +535,7 @@ function Test-CatalogPathInfo {
             exists      = $false
             initialized = $false
             writable    = $pWrite
-            error       = if ($pWrite) { $null } else { 'Folder does not exist and parent directory is not writable.' }
+            error       = $(if ($pWrite) { $null } else { 'Folder does not exist and parent directory is not writable.' })
         }
     }
 
@@ -904,14 +904,14 @@ function Get-ThumbJpegBytes {
     if ($ThumbId -notmatch '^[a-fA-F0-9]{64}$') { return $null }
     $localThumb = [System.IO.Path]::Combine($Ctx.Config['localCacheDir'], 'thumbs', "$ThumbId.jpg")
     if ([System.IO.File]::Exists($localThumb)) {
-        return [System.IO.File]::ReadAllBytes($localThumb)
+        return ,([System.IO.File]::ReadAllBytes($localThumb))
     }
     if ($Ctx.Connected -and $Ctx.CatalogPath) {
         $sharedThumb = [System.IO.Path]::Combine($Ctx.CatalogPath, 'thumbs', "$ThumbId.jpg")
         if ([System.IO.File]::Exists($sharedThumb)) {
             $bytes = [System.IO.File]::ReadAllBytes($sharedThumb)
             try { Write-AtomicBytes $localThumb $bytes } catch {}
-            return $bytes
+            return ,$bytes
         }
     }
     return $null
@@ -919,12 +919,12 @@ function Get-ThumbJpegBytes {
 
 function Get-PersonalPalettesList {
     param($Ctx)
-    if (-not [System.IO.File]::Exists($Ctx.PersonalPalettesFile)) { return (New-Object System.Collections.ArrayList) }
+    if (-not [System.IO.File]::Exists($Ctx.PersonalPalettesFile)) { return ,(New-Object System.Collections.ArrayList) }
     try {
         $raw = ConvertFrom-SafeJson (Read-Utf8Text $Ctx.PersonalPalettesFile)
-        return Ensure-ArrayList $raw
+        return ,(Ensure-ArrayList $raw)
     } catch {
-        return (New-Object System.Collections.ArrayList)
+        return ,(New-Object System.Collections.ArrayList)
     }
 }
 
@@ -946,5 +946,5 @@ function Save-PersonalPalettesList {
         [void]$list.Add($p)
     }
     Write-AtomicUtf8Text $Ctx.PersonalPalettesFile (ConvertTo-SafeJson $list)
-    return $list
+    return ,$list
 }

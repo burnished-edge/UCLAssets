@@ -3,73 +3,117 @@
 # Run with: powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File Start-UCLAssets.ps1
 
 $ErrorActionPreference = 'Stop'
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+try { Add-Type -AssemblyName System.Windows.Forms } catch {}
+try { Add-Type -AssemblyName System.Drawing } catch {}
+
+$ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $AppRoot = Split-Path -Parent $ScriptDir
 $WebDir = Join-Path $ScriptDir 'web'
 
-. (Join-Path $ScriptDir 'lib\CatalogStore.ps1')
-. (Join-Path $ScriptDir 'lib\AecParsers.ps1')
-. (Join-Path $ScriptDir 'lib\IndexerAndStream.ps1')
-. (Join-Path $ScriptDir 'lib\HttpServer.ps1')
+$LocalAppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
+$LogDir = Join-Path $LocalAppDataDir 'UCLAssets'
+$StartupLog = Join-Path $LogDir 'startup.log'
 
-$ctx = New-CatalogStoreContext -AppRoot $AppRoot
-$token = [Guid]::NewGuid().ToString('N')
+function Write-StartupLog {
+    param([string]$Message)
+    try {
+        if (-not [System.IO.Directory]::Exists($LogDir)) {
+            [void][System.IO.Directory]::CreateDirectory($LogDir)
+        }
+        $ts = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')
+        [System.IO.File]::AppendAllText($StartupLog, "[$ts] $Message`r`n", [System.Text.Encoding]::UTF8)
+    } catch {}
+}
 
-# Bind TcpListener strictly to loopback 127.0.0.1 ephemeral port (zero netsh URL ACLs, zero UAC)
-$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-$listener.Start()
-$port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
-$appUrl = "http://127.0.0.1:$port/?token=$token"
-
+$notify = $null
+$listener = $null
 $script:DragTrayProc = $null
-$openDragTray = {
-    if ($null -eq $script:DragTrayProc -or $script:DragTrayProc.HasExited) {
-        $trayScript = Join-Path $ScriptDir 'DragTray.ps1'
-        $script:DragTrayProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
-            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden',
-            '-File', "`"$trayScript`"", '-Port', $port, '-Token', $token
-        ) -PassThru
-    }
-}
 
-function Open-UCLAssetsBrowser {
-    param([string]$Url)
-    $edgeCandidates = @(
-        "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe",
-        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-        "$env:LOCALAPPDATA\Microsoft\Edge\Application\msedge.exe"
-    )
-    $edge = $edgeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
-    if ($edge) {
-        $profileDir = Join-Path $ctx.ConfigDir 'edge-profile'
-        Start-Process -FilePath $edge -ArgumentList "--app=`"$Url`" --user-data-dir=`"$profileDir`""
-        return
-    }
-    Start-Process -FilePath $Url
-}
-
-# System Tray Icon for clean control & exit
-$script:Running = $true
-$notify = New-Object System.Windows.Forms.NotifyIcon
-$notify.Icon = [System.Drawing.SystemIcons]::Application
-$notify.Text = "UCLAssets (Port $port)"
-$notify.Visible = $true
-
-$menu = New-Object System.Windows.Forms.ContextMenuStrip
-$miOpen = $menu.Items.Add('Open UCLAssets')
-$miOpen.Add_Click({ Open-UCLAssetsBrowser $appUrl })
-$miTray = $menu.Items.Add('Open Drag-to-Revit Tray')
-$miTray.Add_Click($openDragTray)
-$miExit = $menu.Items.Add('Exit UCLAssets')
-$miExit.Add_Click({ $script:Running = $false })
-$notify.ContextMenuStrip = $menu
-$notify.Add_DoubleClick({ Open-UCLAssetsBrowser $appUrl })
-
-Write-Host "UCLAssets running at $appUrl"
-Open-UCLAssetsBrowser $appUrl
-
-$lastStreamCheck = [DateTime]::UtcNow
 try {
+    Write-StartupLog "Launching UCLAssets (ScriptDir=$ScriptDir)"
+
+    . (Join-Path $ScriptDir 'lib\CatalogStore.ps1')
+    . (Join-Path $ScriptDir 'lib\AecParsers.ps1')
+    . (Join-Path $ScriptDir 'lib\IndexerAndStream.ps1')
+    . (Join-Path $ScriptDir 'lib\HttpServer.ps1')
+
+    $ctx = New-CatalogStoreContext -AppRoot $AppRoot
+    $token = [Guid]::NewGuid().ToString('N')
+
+    # Bind TcpListener strictly to loopback 127.0.0.1 ephemeral port (zero netsh URL ACLs, zero UAC)
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    $appUrl = "http://127.0.0.1:$port/?token=$token"
+    Write-StartupLog "HTTP server listening on http://127.0.0.1:$port/"
+
+    $openDragTray = {
+        if ($null -eq $script:DragTrayProc -or $script:DragTrayProc.HasExited) {
+            $trayScript = Join-Path $ScriptDir 'DragTray.ps1'
+            $script:DragTrayProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden',
+                '-File', "`"$trayScript`"", '-Port', $port, '-Token', $token
+            ) -PassThru
+        }
+    }
+
+    function Open-UCLAssetsBrowser {
+        param([string]$Url)
+        $edgeCandidates = @(
+            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+            "${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe",
+            "${env:LOCALAPPDATA}\Microsoft\Edge\Application\msedge.exe"
+        )
+        $edge = $edgeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
+        if ($edge) {
+            try {
+                Start-Process -FilePath $edge -ArgumentList "--app=`"$Url`""
+                return
+            } catch {
+                Write-StartupLog "Edge launch failed, trying fallback: $($_.Exception.Message)"
+            }
+        }
+
+        $chromeCandidates = @(
+            "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe",
+            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+            "${env:LOCALAPPDATA}\Google\Chrome\Application\chrome.exe"
+        )
+        $chrome = $chromeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
+        if ($chrome) {
+            try {
+                Start-Process -FilePath $chrome -ArgumentList "--app=`"$Url`""
+                return
+            } catch {
+                Write-StartupLog "Chrome launch failed, falling back to default browser: $($_.Exception.Message)"
+            }
+        }
+
+        Start-Process -FilePath $Url
+    }
+
+    # System Tray Icon for clean control & exit
+    $script:Running = $true
+    $notify = New-Object System.Windows.Forms.NotifyIcon
+    $notify.Icon = [System.Drawing.SystemIcons]::Application
+    $notify.Text = "UCLAssets (Port $port)"
+    $notify.Visible = $true
+
+    $menu = New-Object System.Windows.Forms.ContextMenuStrip
+    $miOpen = $menu.Items.Add('Open UCLAssets')
+    $miOpen.Add_Click({ Open-UCLAssetsBrowser $appUrl })
+    $miTray = $menu.Items.Add('Open Drag-to-Revit Tray')
+    $miTray.Add_Click($openDragTray)
+    $miExit = $menu.Items.Add('Exit UCLAssets')
+    $miExit.Add_Click({ $script:Running = $false })
+    $notify.ContextMenuStrip = $menu
+    $notify.Add_DoubleClick({ Open-UCLAssetsBrowser $appUrl })
+
+    Write-Host "UCLAssets running at $appUrl"
+    Open-UCLAssetsBrowser $appUrl
+
+    $lastStreamCheck = [DateTime]::UtcNow
     while ($script:Running) {
         while ($listener.Pending()) {
             $client = $listener.AcceptTcpClient()
@@ -92,11 +136,30 @@ try {
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 15
     }
+} catch {
+    $detail = ($_ | Format-List -Force | Out-String) + "`r`n" + $_.ScriptStackTrace
+    Write-StartupLog "FATAL ERROR:`r`n$detail"
+    try {
+        [System.Windows.Forms.MessageBox]::Show(
+            "UCLAssets failed to start:`r`n`r`n$($_.Exception.Message)`r`n`r`nDetails logged to:`r`n$StartupLog",
+            'UCLAssets Startup Error',
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        ) | Out-Null
+    } catch {}
+    exit 1
 } finally {
-    $notify.Visible = $false
-    $notify.Dispose()
-    $listener.Stop()
+    if ($null -ne $notify) {
+        try {
+            $notify.Visible = $false
+            $notify.Dispose()
+        } catch {}
+    }
+    if ($null -ne $listener) {
+        try { $listener.Stop() } catch {}
+    }
     if ($null -ne $script:DragTrayProc -and -not $script:DragTrayProc.HasExited) {
         try { $script:DragTrayProc.Kill() } catch {}
     }
 }
+

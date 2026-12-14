@@ -10,6 +10,9 @@ $script:PngHeader = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 $script:PngIend   = [byte[]](0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82)
 $script:DwgSentinel = [byte[]](0x1F,0x25,0x6D,0x07,0xD4,0x36,0x28,0x28,0x9D,0x57,0xCA,0x3F,0x9D,0x44,0x10,0x2B)
 
+$script:CfbfMaxRegSector = [int64]4294967290
+$script:CfbfEndOfChain   = [uint32]4294967294
+
 function Find-BytePattern {
     param([byte[]]$Haystack, [byte[]]$Needle, [int]$StartIndex = 0)
     if ($null -eq $Haystack -or $null -eq $Needle) { return -1 }
@@ -58,35 +61,35 @@ function Read-CfbfNamedStreams {
         $readSec = {
             param([uint32]$secIdx)
             $pos = ([int64]$secIdx + 1) * $sectorSize
-            if ($pos -ge $fs.Length) { return [byte[]]@() }
+            if ($pos -ge $fs.Length) { return ,([byte[]]@()) }
             [void]$fs.Seek($pos, [System.IO.SeekOrigin]::Begin)
             $buf = New-Object byte[] $sectorSize
             $read = $fs.Read($buf, 0, $sectorSize)
             if ($read -lt $sectorSize) {
                 $trimmed = New-Object byte[] $read
                 [Array]::Copy($buf, $trimmed, $read)
-                return $trimmed
+                return ,$trimmed
             }
-            return $buf
+            return ,$buf
         }
 
         $fatSectorIds = New-Object System.Collections.Generic.List[uint32]
         for ($i = 0; $i -lt 109 -and $fatSectorIds.Count -lt $numFatSectors; $i++) {
             $s = [BitConverter]::ToUInt32($header, 76 + $i * 4)
-            if ($s -lt 0xFFFFFFFA) { $fatSectorIds.Add($s) }
+            if ([int64]$s -lt $script:CfbfMaxRegSector) { $fatSectorIds.Add($s) }
         }
 
         $difatSec = $firstDifatSector
         $difatSeen = @{}
         $entriesPerDifat = ($sectorSize / 4) - 1
         $dCount = 0
-        while ($difatSec -lt 0xFFFFFFFA -and $dCount -lt $numDifatSectors -and $fatSectorIds.Count -lt $numFatSectors -and -not $difatSeen.ContainsKey($difatSec)) {
+        while ([int64]$difatSec -lt $script:CfbfMaxRegSector -and $dCount -lt $numDifatSectors -and $fatSectorIds.Count -lt $numFatSectors -and -not $difatSeen.ContainsKey($difatSec)) {
             $difatSeen[$difatSec] = $true
             $dbuf = & $readSec $difatSec
             if ($dbuf.Length -lt $sectorSize) { break }
             for ($i = 0; $i -lt $entriesPerDifat -and $fatSectorIds.Count -lt $numFatSectors; $i++) {
                 $s = [BitConverter]::ToUInt32($dbuf, $i * 4)
-                if ($s -lt 0xFFFFFFFA) { $fatSectorIds.Add($s) }
+                if ([int64]$s -lt $script:CfbfMaxRegSector) { $fatSectorIds.Add($s) }
             }
             $difatSec = [BitConverter]::ToUInt32($dbuf, $entriesPerDifat * 4)
             $dCount++
@@ -104,21 +107,21 @@ function Read-CfbfNamedStreams {
             $ms = New-Object System.IO.MemoryStream
             $sec = $startSec
             $seen = @{}
-            while ($sec -lt 0xFFFFFFFA -and $ms.Length -lt $maxBytes -and -not $seen.ContainsKey($sec)) {
+            while ([int64]$sec -lt $script:CfbfMaxRegSector -and $ms.Length -lt $maxBytes -and -not $seen.ContainsKey($sec)) {
                 $seen[$sec] = $true
                 $b = & $readSec $sec
                 if ($b.Length -eq 0) { break }
                 $ms.Write($b, 0, $b.Length)
-                $sec = if ($sec -lt $fat.Count) { $fat[[int]$sec] } else { [uint32]0xFFFFFFFE }
+                $sec = if ($sec -lt $fat.Count) { $fat[[int]$sec] } else { $script:CfbfEndOfChain }
             }
             $arr = $ms.ToArray()
             $ms.Dispose()
             if ($arr.Length -gt $maxBytes) {
                 $out = New-Object byte[] $maxBytes
                 [Array]::Copy($arr, $out, $maxBytes)
-                return $out
+                return ,$out
             }
-            return $arr
+            return ,$arr
         }
 
         $dirBytes = & $readChain $firstDirSector (8 * 1024 * 1024)
@@ -149,7 +152,7 @@ function Read-CfbfNamedStreams {
             $limit = [Math]::Min([int64]$m.size, [int64](16 * 1024 * 1024))
             if ($m.size -lt $miniCutoff -and $null -ne $rootEntry) {
                 if ($null -eq $miniStream) {
-                    $mfBytes = if ($firstMiniFatSector -lt 0xFFFFFFFA -and $numMiniFatSectors -gt 0) {
+                    $mfBytes = if ([int64]$firstMiniFatSector -lt $script:CfbfMaxRegSector -and $numMiniFatSectors -gt 0) {
                         & $readChain $firstMiniFatSector ($numMiniFatSectors * $sectorSize)
                     } else { [byte[]]@() }
                     $miniFat = New-Object System.Collections.Generic.List[uint32]
@@ -160,14 +163,14 @@ function Read-CfbfNamedStreams {
                 $msec = $m.start
                 $rem = $limit
                 $seenM = @{}
-                while ($msec -lt 0xFFFFFFFA -and $rem -gt 0 -and -not $seenM.ContainsKey($msec)) {
+                while ([int64]$msec -lt $script:CfbfMaxRegSector -and $rem -gt 0 -and -not $seenM.ContainsKey($msec)) {
                     $seenM[$msec] = $true
                     $startOff = [int]$msec * 64
                     if ($startOff -ge $miniStream.Length) { break }
                     $slice = [Math]::Min(64, [Math]::Min($rem, $miniStream.Length - $startOff))
                     $msOut.Write($miniStream, $startOff, $slice)
                     $rem -= $slice
-                    $msec = if ($msec -lt $miniFat.Count) { $miniFat[[int]$msec] } else { [uint32]0xFFFFFFFE }
+                    $msec = if ($msec -lt $miniFat.Count) { $miniFat[[int]$msec] } else { $script:CfbfEndOfChain }
                 }
                 $results[$m.name] = $msOut.ToArray()
                 $msOut.Dispose()
@@ -222,7 +225,7 @@ function Parse-RevitMetadataAndPreview {
         $xmlText = $null
         if ($sb.Length -ge 2 -and $sb[0] -eq 0x50 -and $sb[1] -eq 0x4B) {
             try {
-                $ms = New-Object System.IO.MemoryStream(, $sb)
+                $ms = [System.IO.MemoryStream]::new($sb)
                 $zip = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Read)
                 $entry = $zip.Entries | Where-Object { $_.FullName -match '\.xml$' } | Select-Object -First 1
                 if ($null -eq $entry -and $zip.Entries.Count -gt 0) { $entry = $zip.Entries[0] }
@@ -282,9 +285,9 @@ function Parse-RevitMetadataAndPreview {
 function Parse-DwgMetadataAndPreview {
     param([string]$FilePath)
     $dwgMap = @{
-        'AC1012' = 'AutoCAD R13'; 'AC1014' = 'AutoCAD R14'; 'AC1015' = 'AutoCAD 2000–2002';
-        'AC1018' = 'AutoCAD 2004–2006'; 'AC1021' = 'AutoCAD 2007–2009';
-        'AC1024' = 'AutoCAD 2010–2012'; 'AC1027' = 'AutoCAD 2013–2017'; 'AC1032' = 'AutoCAD 2018–2026'
+        'AC1012' = 'AutoCAD R13'; 'AC1014' = 'AutoCAD R14'; 'AC1015' = 'AutoCAD 2000-2002';
+        'AC1018' = 'AutoCAD 2004-2006'; 'AC1021' = 'AutoCAD 2007-2009';
+        'AC1024' = 'AutoCAD 2010-2012'; 'AC1027' = 'AutoCAD 2013-2017'; 'AC1032' = 'AutoCAD 2018-2026'
     }
     $meta = @{}
     $preview = $null
@@ -403,7 +406,7 @@ function Parse-OfficeOrGenericPreview {
 
 function ConvertTo-ThumbJpegBytes {
     param([byte[]]$InputBytes)
-    $msIn = New-Object System.IO.MemoryStream(, $InputBytes)
+    $msIn = [System.IO.MemoryStream]::new($InputBytes)
     $img = [System.Drawing.Image]::FromStream($msIn)
     try {
         $srcW = $img.Width

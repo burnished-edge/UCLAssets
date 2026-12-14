@@ -166,9 +166,9 @@ function Invoke-IndexPathsIntoChannel {
                 fileSize             = $fi.Length
                 fileModifiedAt       = $fi.LastWriteTimeUtc.ToString('o')
                 itemType             = 'file'
-                thumbnailId          = if ($isCustom) { $existing['thumbnailId'] } elseif ($extInfo.thumbId) { $extInfo.thumbId } else { $existing['thumbnailId'] }
-                thumbnailSource      = if ($isCustom) { 'custom' } else { $extInfo.thumbSource }
-                thumbnailNeedsReview = if ($isCustom) { $false } else { $extInfo.needsReview }
+                thumbnailId          = $(if ($isCustom) { $existing['thumbnailId'] } elseif ($extInfo.thumbId) { $extInfo.thumbId } else { $existing['thumbnailId'] })
+                thumbnailSource      = $(if ($isCustom) { 'custom' } else { $extInfo.thumbSource })
+                thumbnailNeedsReview = $(if ($isCustom) { $false } else { $extInfo.needsReview })
                 status               = 'valid'
                 isFlagged            = [bool]$existing['isFlagged']
                 tags                 = (Normalize-TagMap $merged)
@@ -251,7 +251,7 @@ function Get-PathReplacePreview {
     $find = [string]$Params['find']
     $replace = [string]$Params['replace']
     $rows = New-Object System.Collections.ArrayList
-    if ([string]::IsNullOrEmpty($find)) { return $rows }
+    if ([string]::IsNullOrEmpty($find)) { return ,$rows }
 
     $ci = if ($Params.ContainsKey('caseInsensitive')) { [bool]$Params['caseInsensitive'] } else { $true }
     $opts = if ($ci) { [System.Text.RegularExpressions.RegexOptions]::IgnoreCase } else { [System.Text.RegularExpressions.RegexOptions]::None }
@@ -276,7 +276,7 @@ function Get-PathReplacePreview {
             targetExistsOnDisk = [System.IO.File]::Exists($newPath)
         })
     }
-    return $rows
+    return ,$rows
 }
 
 function Invoke-PathReplaceApply {
@@ -289,7 +289,7 @@ function Invoke-PathReplaceApply {
         [void]$updates.Add(@{
             itemId  = $r.itemId
             newPath = $r.newPath
-            status  = if ($r.targetExistsOnDisk) { 'valid' } else { 'broken_path' }
+            status  = $(if ($r.targetExistsOnDisk) { 'valid' } else { 'broken_path' })
         })
     }
     if ($updates.Count -gt 0) {

@@ -76,6 +76,88 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     }
 
     expect(fs.existsSync(path.join(ROOT, 'windows', 'Launch-UCLAssets.vbs'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'windows', 'Launch-UCLAssets.cmd'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'windows', 'web', 'index.html'))).toBe(true);
   });
+
+  it('prevents PowerShell 5.1 parser traps, $pid conflicts, $env:Name( bugs, and non-ASCII encoding hazards', () => {
+    const psFiles = getAllPs1Files();
+
+    for (const file of psFiles) {
+      const text = fs.readFileSync(file, 'utf8');
+      const lines = text.split(/\r?\n/);
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('#')) continue;
+
+        // Disallow bare control-flow expressions as hashtable literal values without $(...)
+        expect(
+          line,
+          `${path.basename(file)}: bare control-flow hashtable value: ${trimmed}`
+        ).not.toMatch(/(?:^|[{;])[ \t]*['"]?[A-Za-z_][\w.-]*['"]?[ \t]*=[ \t]*(?:if|switch|foreach|try)\b/i);
+      }
+
+      // Disallow overwriting read-only automatic variable $PID
+      expect(text, `${path.basename(file)}: $pid assignment`).not.toMatch(/(?:^|[^A-Za-z0-9_])\$pid\s*=(?!=)/i);
+      expect(text, `${path.basename(file)}: foreach ($pid ...)`).not.toMatch(/\bforeach\s*\(\s*\$pid\b/i);
+
+      // Disallow unbraced $env:Name(x86) expansion
+      expect(text, `${path.basename(file)}: unbraced $env:Name(`).not.toMatch(/\$env:[A-Za-z_][A-Za-z0-9_]*\(/i);
+
+      // Disallow invalid New-Object Type(, $x) syntax
+      expect(text, `${path.basename(file)}: New-Object Type(,)`).not.toMatch(/\bNew-Object\b[^\r\n;]*\(\s*,/i);
+
+      // Disallow signed Int32 CFBF constants that become negative in PS 5.1
+      expect(text, `${path.basename(file)}: signed hex CFBF constant`).not.toMatch(/\b0xFFFFFFF[AE]\b/i);
+
+      // Enforce pure ASCII in .ps1 files (BOM-less UTF-8 can be read as Windows-1252 by PS 5.1)
+      expect(text, `${path.basename(file)}: non-ASCII character`).not.toMatch(/[^\x00-\x7F]/);
+    }
+  });
+
+  it('preserves collection types with unary comma return in list-returning PowerShell helpers', () => {
+    const extractFn = (source: string, fnName: string): string => {
+      const startRe = new RegExp(`function\\s+${fnName}\\b[^{]*\\{`);
+      const m = startRe.exec(source);
+      expect(m, `Missing function ${fnName}`).not.toBeNull();
+      let depth = 0;
+      const startIdx = m!.index;
+      for (let i = startIdx + m![0].length - 1; i < source.length; i++) {
+        const ch = source[i];
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) return source.slice(startIdx, i + 1);
+        }
+      }
+      throw new Error(`Unclosed function ${fnName}`);
+    };
+
+    const catalogStore = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'CatalogStore.ps1'), 'utf8');
+    const indexer = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'IndexerAndStream.ps1'), 'utf8');
+    const dragTray = fs.readFileSync(path.join(ROOT, 'windows', 'DragTray.ps1'), 'utf8');
+
+    expect(extractFn(catalogStore, 'ConvertTo-MutablePsObject')).toMatch(/return\s+,\$list\b/);
+    expect(extractFn(catalogStore, 'Ensure-ArrayList')).toMatch(/return\s+,\$list\b/);
+
+    const personalGet = extractFn(catalogStore, 'Get-PersonalPalettesList');
+    const personalGetReturns = personalGet.match(/return\b[^\r\n;]*/g) || [];
+    expect(personalGetReturns.length).toBeGreaterThanOrEqual(3);
+    for (const ret of personalGetReturns) {
+      expect(ret).toMatch(/^return\s+,\(/);
+    }
+
+    expect(extractFn(catalogStore, 'Save-PersonalPalettesList')).toMatch(/return\s+,\$list\b/);
+
+    const replacePreview = extractFn(indexer, 'Get-PathReplacePreview');
+    const replaceReturns = replacePreview.match(/return\b[^\r\n;]*/g) || [];
+    expect(replaceReturns.length).toBeGreaterThanOrEqual(2);
+    for (const ret of replaceReturns) {
+      expect(ret).toMatch(/^return\s+,\$rows\b/);
+    }
+
+    expect(extractFn(dragTray, 'ConvertTo-MutableTrayObj')).toMatch(/return\s+,\$list\b/);
+  });
 });
+
