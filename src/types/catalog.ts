@@ -224,6 +224,19 @@ export interface PathReplacePreviewRow {
   targetExistsOnDisk: boolean;
 }
 
+export interface DiscoveredFileEntry {
+  filePath: string;
+  relSegments: string[];
+}
+
+export interface DiscoverResult {
+  entries: DiscoveredFileEntry[];
+  totalFiles: number;
+  subfolderCount: number;
+  skippedBackups: number;
+  errors: string[];
+}
+
 export interface ScanOptions {
   channelId: string;
   paths: string[];
@@ -234,6 +247,7 @@ export interface ScanOptions {
   staticTags?: Record<string, string[]>;
   skipDuplicates?: boolean;
   updateExisting?: boolean;
+  discoveredEntries?: DiscoveredFileEntry[];
 }
 
 export interface ScanResult {

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FolderPlus, Layers, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
+import { FolderOpen, FolderPlus, Layers, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { api, withTokenQuery } from '../api/client';
 import { getSortedChannels, useAppStore } from '../store/useAppStore';
@@ -24,12 +24,14 @@ export const HomeChannelsView: React.FC = () => {
   const setRoute = useAppStore((s) => s.setRoute);
   const searchQuery = useAppStore((s) => s.searchQuery);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
+  const setPendingIndexFolder = useAppStore((s) => s.setPendingIndexFolder);
   const addToast = useAppStore((s) => s.addToast);
   const getSearchEngine = useAppStore((s) => s.getSearchEngine);
   const selectedItemIds = useAppStore((s) => s.selectedItemIds);
   const selectItem = useAppStore((s) => s.selectItem);
 
   const [editingChannel, setEditingChannel] = useState<Partial<Channel> | null>(null);
+  const [initialIndexPath, setInitialIndexPath] = useState('');
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
 
@@ -66,6 +68,7 @@ export const HomeChannelsView: React.FC = () => {
   }, [searchQuery, activeGroupId, catalog, getSearchEngine]);
 
   const openNewChannel = () => {
+    setInitialIndexPath('');
     setEditingChannel({
       title: '',
       description: '',
@@ -75,11 +78,25 @@ export const HomeChannelsView: React.FC = () => {
     });
   };
 
+  const handleBrowseInitialFolder = async () => {
+    try {
+      const res = await api.pickFolder();
+      if (res.supported && res.path) {
+        setInitialIndexPath(res.path);
+      } else if (!res.supported) {
+        addToast('Paste the folder or UNC path to index below.', 'info');
+      }
+    } catch (err) {
+      addToast(String(err), 'error');
+    }
+  };
+
   const handleSaveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingChannel || !editingChannel.title?.trim()) return;
     const now = new Date().toISOString();
     const isNew = !editingChannel.id;
+    const folderToIndex = isNew ? initialIndexPath.trim() : '';
     const existing = editingChannel.id ? catalog.channels[editingChannel.id] : undefined;
 
     const ch: Channel = {
@@ -104,7 +121,12 @@ export const HomeChannelsView: React.FC = () => {
     try {
       await dispatchOp('CHANNEL_UPSERT', { channel: ch });
       setEditingChannel(null);
+      setInitialIndexPath('');
       addToast(isNew ? `Created channel "${ch.title}"` : `Updated "${ch.title}"`, 'success');
+      if (folderToIndex) {
+        setPendingIndexFolder({ channelId: ch.id, folderPath: folderToIndex });
+        setRoute({ kind: 'channel', channelId: ch.id });
+      }
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -241,9 +263,10 @@ export const HomeChannelsView: React.FC = () => {
         <div className="empty-state">
           <FolderPlus size={32} style={{ opacity: 0.5, marginBottom: 10 }} />
           <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>No Channels Here Yet</div>
-          <p style={{ margin: '0 0 14px' }}>
-            Create a Channel (e.g. &ldquo;Revit Details&rdquo; or &ldquo;BIM Standards&rdquo;) and
-            index a network folder without moving any files.
+          <p style={{ margin: '0 auto 14px', maxWidth: 520 }}>
+            <strong>Step 1:</strong> Create a Channel (e.g. &ldquo;Revit Details&rdquo; or
+            &ldquo;BIM Standards&rdquo;). <strong>Step 2:</strong> Point it to a local or network
+            folder — UCLAssets automatically scans all nested subfolders without moving files.
           </p>
           {!status?.readOnly && (
             <button className="btn btn-primary" onClick={openNewChannel}>
@@ -454,9 +477,39 @@ export const HomeChannelsView: React.FC = () => {
                   </div>
                 </div>
               )}
+              {!editingChannel.id && (
+                <div className="form-field">
+                  <label htmlFor="channel-initial-folder">
+                    Folder to Index Immediately (optional, scans all subfolders)
+                  </label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      id="channel-initial-folder"
+                      className="input mono"
+                      value={initialIndexPath}
+                      onChange={(e) => setInitialIndexPath(e.target.value)}
+                      placeholder="\\Server\BIM_Library\Revit_Details"
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void handleBrowseInitialFolder()}
+                    >
+                      <FolderOpen size={14} /> Browse
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
             <div className="modal-footer">
-              <button type="button" className="btn" onClick={() => setEditingChannel(null)}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setEditingChannel(null);
+                  setInitialIndexPath('');
+                }}
+              >
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary">

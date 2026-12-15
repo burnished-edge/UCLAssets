@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FolderOpen, FolderSync, Play, Plus, Trash2, X } from 'lucide-react';
+import { FolderOpen, FolderSync, Loader2, Play, Plus, Trash2, X } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { api } from '../api/client';
 import { getSortedChannels, useAppStore } from '../store/useAppStore';
@@ -14,11 +14,13 @@ export const StreamWatchersView: React.FC = () => {
 
   const [editing, setEditing] = useState<Partial<StreamRule> | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [syncAfterSave, setSyncAfterSave] = useState(true);
 
   const channels = getSortedChannels(catalog);
   const rules = Object.values(catalog.streamRules).sort((a, b) => a.name.localeCompare(b.name));
 
   const openNew = () => {
+    setSyncAfterSave(true);
     setEditing({
       name: '',
       channelId: channels[0]?.id || '',
@@ -41,9 +43,26 @@ export const StreamWatchersView: React.FC = () => {
     }
   };
 
+  const handleSyncNow = async (ruleId: string) => {
+    setSyncingId(ruleId);
+    try {
+      const res = await api.syncStreamRule(ruleId);
+      await refreshCatalog();
+      addToast(
+        `Stream synced: +${res.summary.added} added, ${res.summary.updated} updated, ${res.summary.broken} marked broken`,
+        'success'
+      );
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing?.name?.trim() || !editing.channelId || !editing.rootPath?.trim()) return;
+    const isNew = !editing.id;
     const rule: StreamRule = {
       id: editing.id || uuidv4(),
       name: editing.name.trim(),
@@ -58,24 +77,12 @@ export const StreamWatchersView: React.FC = () => {
       lastSyncedAt: editing.lastSyncedAt ?? null,
       lastResult: editing.lastResult,
     };
+    const shouldSyncNow = isNew && syncAfterSave && rule.enabled;
     await dispatchOp('STREAM_RULE_UPSERT', { rule });
     setEditing(null);
     addToast(`Saved Stream watcher "${rule.name}"`, 'success');
-  };
-
-  const handleSyncNow = async (ruleId: string) => {
-    setSyncingId(ruleId);
-    try {
-      const res = await api.syncStreamRule(ruleId);
-      await refreshCatalog();
-      addToast(
-        `Stream synced: +${res.summary.added} added, ${res.summary.updated} updated, ${res.summary.broken} marked broken`,
-        'success'
-      );
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      setSyncingId(null);
+    if (shouldSyncNow) {
+      await handleSyncNow(rule.id);
     }
   };
 
@@ -155,7 +162,8 @@ export const StreamWatchersView: React.FC = () => {
                       onClick={() => void handleSyncNow(rule.id)}
                       style={{ marginRight: 6 }}
                     >
-                      <Play size={12} /> {syncingId === rule.id ? 'Syncing...' : 'Sync Now'}
+                      {syncingId === rule.id ? <Loader2 size={12} className="spin" /> : <Play size={12} />}{' '}
+                      {syncingId === rule.id ? 'Syncing...' : 'Sync Now'}
                     </button>
                     <button
                       className="btn btn-sm"
@@ -273,6 +281,17 @@ export const StreamWatchersView: React.FC = () => {
                   <option value="none">None</option>
                 </select>
               </div>
+
+              {!editing.id && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={syncAfterSave}
+                    onChange={(e) => setSyncAfterSave(e.target.checked)}
+                  />
+                  Sync folder &amp; subfolders immediately after saving
+                </label>
+              )}
             </div>
             <div className="modal-footer">
               <button type="button" className="btn" onClick={() => setEditing(null)}>

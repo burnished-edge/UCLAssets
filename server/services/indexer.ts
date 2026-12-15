@@ -3,6 +3,8 @@ import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   ContentItem,
+  DiscoveredFileEntry,
+  DiscoverResult,
   FolderTagMode,
   ItemStatus,
   PathReplacePreviewRow,
@@ -62,67 +64,111 @@ function shouldIncludeFile(
   return true;
 }
 
-function collectFilesFromRoot(
-  rootInput: string,
-  includeGlobs?: string[],
-  excludeGlobs?: string[]
-): Array<{ filePath: string; relSegments: string[] }> {
-  const resolved = path.resolve(rootInput);
-  if (!fs.existsSync(resolved)) return [];
-  const st = fs.statSync(resolved);
-  if (st.isFile()) {
-    const fileName = path.basename(resolved);
-    if (!shouldIncludeFile(fileName, fileName, includeGlobs, excludeGlobs)) return [];
-    return [{ filePath: resolved, relSegments: [] }];
-  }
-  if (!st.isDirectory()) return [];
+export function discoverIndexableFiles(options: {
+  paths: string[];
+  includeGlobs?: string[];
+  excludeGlobs?: string[];
+}): DiscoverResult {
+  const entries: DiscoveredFileEntry[] = [];
+  const errors: string[] = [];
+  let subfolderCount = 0;
+  let skippedBackups = 0;
 
-  const collected: Array<{ filePath: string; relSegments: string[] }> = [];
-  const rootName = path.basename(resolved);
+  for (const rawPath of options.paths ?? []) {
+    const trimmed = rawPath.trim().replace(/^"+|"+$/g, '');
+    if (!trimmed) continue;
+    const resolved = path.resolve(trimmed);
 
-  function walk(dir: string, segs: string[]): void {
-    let entries: fs.Dirent[];
+    if (!fs.existsSync(resolved)) {
+      errors.push(`Path not found: ${trimmed}`);
+      continue;
+    }
+
+    let st: fs.Stats;
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
+      st = fs.statSync(resolved);
+    } catch (err) {
+      errors.push(`Cannot stat ${resolved}: ${String(err)}`);
+      continue;
     }
 
-    // Track primary AEC stems in this folder to avoid indexing companion sidecar images as duplicate cards
-    const aecStemsInDir = new Set<string>();
-    for (const ent of entries) {
-      if (!ent.isFile()) continue;
-      const ext = path.extname(ent.name).toLowerCase();
-      if (AEC_PRIMARY_EXTS.has(ext)) {
-        aecStemsInDir.add(path.basename(ent.name, path.extname(ent.name)).toLowerCase());
+    if (st.isFile()) {
+      const fileName = path.basename(resolved);
+      if (REVIT_BACKUP_RE.test(fileName)) {
+        skippedBackups += 1;
+      } else if (shouldIncludeFile(fileName, fileName, options.includeGlobs, options.excludeGlobs)) {
+        entries.push({ filePath: resolved, relSegments: [] });
       }
+      continue;
     }
 
-    const dirNameLower = path.basename(dir).toLowerCase();
-    const isThumbSubdir = dirNameLower === 'thumbnails' || dirNameLower === '.thumbs';
-    if (isThumbSubdir) return;
+    if (!st.isDirectory()) continue;
 
-    for (const ent of entries) {
-      if (ent.name.startsWith('.uclassets')) continue;
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        walk(full, [...segs, ent.name]);
-      } else if (ent.isFile()) {
+    const rootName = path.basename(resolved) || resolved;
+    const queue: Array<{ dir: string; segs: string[] }> = [{ dir: resolved, segs: [] }];
+
+    while (queue.length > 0) {
+      const node = queue.shift()!;
+      const curDir = node.dir;
+      const segs = node.segs;
+
+      let dirEntries: fs.Dirent[];
+      try {
+        dirEntries = fs.readdirSync(curDir, { withFileTypes: true });
+      } catch (err) {
+        errors.push(`Cannot read folder ${curDir}: ${String(err)}`);
+        continue;
+      }
+
+      const isCatalogRoot = fs.existsSync(path.join(curDir, 'catalog.meta.json'));
+
+      // Track primary AEC stems in this folder to avoid indexing companion sidecar images as duplicate cards
+      const aecStemsInDir = new Set<string>();
+      for (const ent of dirEntries) {
+        if (!ent.isFile()) continue;
         const ext = path.extname(ent.name).toLowerCase();
-        const stem = path.basename(ent.name, path.extname(ent.name)).toLowerCase();
-        if (SIDECAR_IMAGE_EXTS.has(ext) && aecStemsInDir.has(stem)) {
-          continue;
+        if (AEC_PRIMARY_EXTS.has(ext)) {
+          aecStemsInDir.add(path.basename(ent.name, path.extname(ent.name)).toLowerCase());
         }
-        const rel = segs.length > 0 ? `${segs.join('/')}/${ent.name}` : ent.name;
-        if (shouldIncludeFile(ent.name, rel, includeGlobs, excludeGlobs)) {
-          collected.push({ filePath: full, relSegments: [rootName, ...segs] });
+      }
+
+      for (const ent of dirEntries) {
+        if (ent.name.startsWith('.uclassets')) continue;
+        const full = path.join(curDir, ent.name);
+        const low = ent.name.toLowerCase();
+
+        if (ent.isDirectory()) {
+          if (low === 'thumbnails' || low === '.thumbs') continue;
+          if (isCatalogRoot && (low === 'ops' || low === 'thumbs' || low === 'locks')) continue;
+          subfolderCount += 1;
+          queue.push({ dir: full, segs: [...segs, ent.name] });
+        } else if (ent.isFile()) {
+          if (isCatalogRoot && (low === 'catalog.meta.json' || low === 'snapshot.json')) continue;
+          if (REVIT_BACKUP_RE.test(ent.name)) {
+            skippedBackups += 1;
+            continue;
+          }
+          const ext = path.extname(ent.name).toLowerCase();
+          const stem = path.basename(ent.name, path.extname(ent.name)).toLowerCase();
+          if (SIDECAR_IMAGE_EXTS.has(ext) && aecStemsInDir.has(stem)) {
+            continue;
+          }
+          const rel = segs.length > 0 ? `${segs.join('/')}/${ent.name}` : ent.name;
+          if (shouldIncludeFile(ent.name, rel, options.includeGlobs, options.excludeGlobs)) {
+            entries.push({ filePath: full, relSegments: [rootName, ...segs] });
+          }
         }
       }
     }
   }
 
-  walk(resolved, []);
-  return collected;
+  return {
+    entries,
+    totalFiles: entries.length,
+    subfolderCount,
+    skippedBackups,
+    errors,
+  };
 }
 
 function buildFolderTags(
@@ -180,18 +226,19 @@ export async function indexPathsIntoChannel(
     }
   }
 
-  const candidates: Array<{ filePath: string; relSegments: string[] }> = [];
-  const errors: string[] = [];
+  let candidates: DiscoveredFileEntry[] = [];
+  let errors: string[] = [];
 
-  for (const rawPath of options.paths) {
-    const trimmed = rawPath.trim();
-    if (!trimmed) continue;
-    if (!fs.existsSync(path.resolve(trimmed))) {
-      errors.push(`Path not found: ${trimmed}`);
-      continue;
-    }
-    const found = collectFilesFromRoot(trimmed, options.includeGlobs, options.excludeGlobs);
-    candidates.push(...found);
+  if (Array.isArray(options.discoveredEntries)) {
+    candidates = options.discoveredEntries.filter((e) => Boolean(e?.filePath));
+  } else {
+    const discovered = discoverIndexableFiles({
+      paths: options.paths,
+      includeGlobs: options.includeGlobs,
+      excludeGlobs: options.excludeGlobs,
+    });
+    candidates = discovered.entries;
+    errors = discovered.errors;
   }
 
   const toUpsert: ContentItem[] = [];

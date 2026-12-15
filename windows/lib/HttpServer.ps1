@@ -151,7 +151,8 @@ function Invoke-HandleHttpClient {
         [string]$Token,
         [string]$WebDir,
         [int]$Port,
-        [scriptblock]$OnOpenDragTray
+        [scriptblock]$OnOpenDragTray,
+        [scriptblock]$OnQuit = $null
     )
     $Client.ReceiveTimeout = 2000
     $Client.SendTimeout = 15000
@@ -258,6 +259,14 @@ function Invoke-HandleHttpClient {
             $res['status'] = Get-CatalogStatus $Ctx
             $res['catalog'] = $Ctx.State
             Send-HttpJson $stream 200 $res
+        }
+        elseif ($pathname -eq '/api/index/discover' -and $method -eq 'POST') {
+            $res = Discover-IndexableFiles -Options $bodyObj
+            Send-HttpJson $stream 200 $res
+        }
+        elseif ($pathname -eq '/api/app/quit' -and $method -eq 'POST') {
+            Send-HttpJson $stream 200 @{ ok = $true; hostType = 'powershell' }
+            if ($null -ne $OnQuit) { & $OnQuit }
         }
         elseif ($pathname.StartsWith('/api/thumbs/') -and $method -eq 'GET') {
             $tid = $pathname.Substring('/api/thumbs/'.Length) -replace '\.jpg$', ''
@@ -451,6 +460,9 @@ function Invoke-HandleHttpClient {
     } catch {
         $msg = $_.Exception.Message
         $code = if ($msg -match 'READ_ONLY') { 403 } else { 500 }
+        if (Get-Command Write-StartupLog -ErrorAction SilentlyContinue) {
+            Write-StartupLog "HTTP $code on $method $pathname : $msg"
+        }
         try { Send-HttpJson $stream $code @{ error = $msg } } catch {}
     } finally {
         try { $stream.Dispose() } catch {}

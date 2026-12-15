@@ -77,6 +77,8 @@ interface AppStoreState {
   showSetupModal: boolean;
   dragTrayCount: number;
   toasts: ToastMessage[];
+  pendingIndexFolder: { channelId: string; folderPath: string } | null;
+  appStopped: boolean;
 
   init: () => Promise<void>;
   refreshCatalog: () => Promise<void>;
@@ -99,6 +101,8 @@ interface AppStoreState {
   clearSelection: () => void;
   setRightLens: (lens: RightLensTab) => void;
   setShowSetupModal: (show: boolean) => void;
+  setPendingIndexFolder: (pending: { channelId: string; folderPath: string } | null) => void;
+  quitApp: () => Promise<void>;
 
   dispatchOp: (type: CatalogOpType, payload: Record<string, unknown>) => Promise<void>;
   connectCatalog: (path: string, createIfMissing?: boolean, catalogName?: string) => Promise<void>;
@@ -153,7 +157,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       try {
         const es = new EventSource(withTokenQuery('/api/events'));
         es.addEventListener('catalog_updated', () => {
-          void get().refreshCatalog();
+          if (!get().appStopped) void get().refreshCatalog();
         });
       } catch {
         // fallback below
@@ -162,6 +166,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     // Periodic sync poll (primary mechanism on PowerShell host; backup on Node host)
     setInterval(async () => {
+      if (get().appStopped) return;
       const currentStatus = get().status;
       if (!currentStatus?.connected) return;
       try {
@@ -206,6 +211,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     showSetupModal: false,
     dragTrayCount: 0,
     toasts: [],
+    pendingIndexFolder: null,
+    appStopped: false,
 
     getSearchEngine: () => searchEngine,
 
@@ -400,6 +407,22 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setRightLens: (lens) => set({ rightLens: lens }),
 
     setShowSetupModal: (show) => set({ showSetupModal: show }),
+
+    setPendingIndexFolder: (pending) => set({ pendingIndexFolder: pending }),
+
+    quitApp: async () => {
+      try {
+        await api.quitApp();
+      } catch {
+        // server may close socket while responding
+      }
+      set({ appStopped: true });
+      try {
+        window.close();
+      } catch {
+        // browser tab fallback handled by appStopped banner
+      }
+    },
 
     dispatchOp: async (type, payload) => {
       const res = await api.postOp(type, payload);

@@ -3,6 +3,7 @@ import {
   Download,
   HardDrive,
   Layers,
+  Power,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ export const SettingsView: React.FC = () => {
   const capabilities = useAppStore((s) => s.capabilities);
   const setShowSetupModal = useAppStore((s) => s.setShowSetupModal);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
+  const quitApp = useAppStore((s) => s.quitApp);
   const addToast = useAppStore((s) => s.addToast);
 
   const [compacting, setCompacting] = useState(false);
@@ -177,6 +179,23 @@ export const SettingsView: React.FC = () => {
           run the bundled script in <code className="mono">tools/revit-dynamo/Export-UCLAssetsThumbnails.py</code>{' '}
           inside Revit&rsquo;s built-in Dynamo.
         </p>
+      </div>
+
+      {/* App Lifecycle / Quit */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <strong>Quit UCLAssets Background Service</strong>
+            <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, margin: '4px 0 0' }}>
+              Closing the browser window keeps UCLAssets running in the Windows system tray for
+              fast reopening. Click <strong>Quit UCLAssets</strong> to stop the local background
+              process completely.
+            </p>
+          </div>
+          <button className="btn btn-danger" onClick={() => void quitApp()} style={{ flexShrink: 0 }}>
+            <Power size={14} /> Quit UCLAssets
+          </button>
+        </div>
       </div>
     </div>
   );

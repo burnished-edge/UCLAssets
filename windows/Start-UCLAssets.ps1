@@ -14,6 +14,7 @@ $WebDir = Join-Path $ScriptDir 'web'
 $LocalAppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
 $LogDir = Join-Path $LocalAppDataDir 'UCLAssets'
 $StartupLog = Join-Path $LogDir 'startup.log'
+$RunningLockFile = Join-Path $LogDir 'running.json'
 
 function Write-StartupLog {
     param([string]$Message)
@@ -26,17 +27,142 @@ function Write-StartupLog {
     } catch {}
 }
 
+function Get-ScriptVersionStamp {
+    $parts = New-Object System.Collections.ArrayList
+    $targets = New-Object System.Collections.ArrayList
+    [void]$targets.Add((Join-Path $ScriptDir 'Start-UCLAssets.ps1'))
+    $libDir = Join-Path $ScriptDir 'lib'
+    if ([System.IO.Directory]::Exists($libDir)) {
+        $libs = [System.IO.Directory]::GetFiles($libDir, '*.ps1')
+        [Array]::Sort($libs, [System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($lf in $libs) { [void]$targets.Add($lf) }
+    }
+    $idxHtml = Join-Path $WebDir 'index.html'
+    if ([System.IO.File]::Exists($idxHtml)) { [void]$targets.Add($idxHtml) }
+    foreach ($tf in $targets) {
+        if ([System.IO.File]::Exists($tf)) {
+            $fi = New-Object System.IO.FileInfo($tf)
+            [void]$parts.Add(([System.IO.Path]::GetFileName($tf) + ':' + $fi.LastWriteTimeUtc.Ticks))
+        }
+    }
+    return ($parts -join '|')
+}
+
+function Open-UCLAssetsBrowser {
+    param([string]$Url)
+    $edgeCandidates = @(
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+        "${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe",
+        "${env:LOCALAPPDATA}\Microsoft\Edge\Application\msedge.exe"
+    )
+    $edge = $edgeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
+    if ($edge) {
+        try {
+            Start-Process -FilePath $edge -ArgumentList "--app=`"$Url`""
+            return
+        } catch {
+            Write-StartupLog "Edge launch failed, trying fallback: $($_.Exception.Message)"
+        }
+    }
+
+    $chromeCandidates = @(
+        "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe",
+        "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+        "${env:LOCALAPPDATA}\Google\Chrome\Application\chrome.exe"
+    )
+    $chrome = $chromeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
+    if ($chrome) {
+        try {
+            Start-Process -FilePath $chrome -ArgumentList "--app=`"$Url`""
+            return
+        } catch {
+            Write-StartupLog "Chrome launch failed, falling back to default browser: $($_.Exception.Message)"
+        }
+    }
+
+    Start-Process -FilePath $Url
+}
+
 $notify = $null
 $listener = $null
 $script:DragTrayProc = $null
 
 try {
-    Write-StartupLog "Launching UCLAssets (ScriptDir=$ScriptDir)"
+    Write-StartupLog "Launching UCLAssets (ScriptDir=$ScriptDir, PID=$PID)"
 
     . (Join-Path $ScriptDir 'lib\CatalogStore.ps1')
     . (Join-Path $ScriptDir 'lib\AecParsers.ps1')
     . (Join-Path $ScriptDir 'lib\IndexerAndStream.ps1')
     . (Join-Path $ScriptDir 'lib\HttpServer.ps1')
+
+    $scriptSig = Get-ScriptVersionStamp
+
+    if ([System.IO.File]::Exists($RunningLockFile)) {
+        try {
+            $prev = ConvertFrom-SafeJson (Read-Utf8Text $RunningLockFile)
+            $oldPid = 0
+            if ($prev['processId']) { [void][int]::TryParse([string]$prev['processId'], [ref]$oldPid) }
+            $oldPort = 0
+            if ($prev['port']) { [void][int]::TryParse([string]$prev['port'], [ref]$oldPort) }
+            $oldToken = [string]$prev['token']
+            $oldUrl = [string]$prev['url']
+            $oldDir = [string]$prev['scriptDir']
+            $oldSig = [string]$prev['scriptSig']
+
+            if ($oldPid -gt 0 -and $oldPid -ne $PID -and $oldPort -gt 0) {
+                $oldProc = $null
+                try { $oldProc = Get-Process -Id $oldPid -ErrorAction SilentlyContinue } catch {}
+                if ($null -ne $oldProc -and -not $oldProc.HasExited) {
+                    $healthy = $false
+                    $wcHealth = New-Object System.Net.WebClient
+                    try {
+                        $healthJson = $wcHealth.DownloadString("http://127.0.0.1:$oldPort/api/health")
+                        $hObj = ConvertFrom-SafeJson $healthJson
+                        if ($hObj['ok']) { $healthy = $true }
+                    } catch {} finally {
+                        $wcHealth.Dispose()
+                    }
+
+                    if ($healthy) {
+                        $sameDir = ([string]::Compare($oldDir, $ScriptDir, [System.StringComparison]::OrdinalIgnoreCase) -eq 0)
+                        $sameSig = ($oldSig -eq $scriptSig)
+                        if ($sameDir -and $sameSig -and $oldUrl) {
+                            Write-StartupLog "Reusing running UCLAssets instance (PID=$oldPid, Port=$oldPort)"
+                            Open-UCLAssetsBrowser $oldUrl
+                            exit 0
+                        }
+
+                        Write-StartupLog "Stopping outdated UCLAssets instance (PID=$oldPid, Port=$oldPort)"
+                        $wcQuit = New-Object System.Net.WebClient
+                        try {
+                            if ($oldToken) { $wcQuit.Headers.Add('Authorization', "Bearer $oldToken") }
+                            $wcQuit.Headers.Add('Content-Type', 'application/json')
+                            [void]$wcQuit.UploadString("http://127.0.0.1:$oldPort/api/app/quit", 'POST', '{}')
+                        } catch {} finally {
+                            $wcQuit.Dispose()
+                        }
+
+                        $deadline = [DateTime]::UtcNow.AddMilliseconds(2500)
+                        while ([DateTime]::UtcNow -lt $deadline) {
+                            $chk = $null
+                            try { $chk = Get-Process -Id $oldPid -ErrorAction SilentlyContinue } catch {}
+                            if ($null -eq $chk -or $chk.HasExited) { break }
+                            Start-Sleep -Milliseconds 100
+                        }
+                        try {
+                            $still = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+                            if ($null -ne $still -and -not $still.HasExited) {
+                                Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
+                                Start-Sleep -Milliseconds 200
+                            }
+                        } catch {}
+                    }
+                }
+            }
+        } catch {
+            Write-StartupLog "Warning checking running.json: $($_.Exception.Message)"
+        }
+    }
 
     $ctx = New-CatalogStoreContext -AppRoot $AppRoot
     $token = [Guid]::NewGuid().ToString('N')
@@ -48,6 +174,17 @@ try {
     $appUrl = "http://127.0.0.1:$port/?token=$token"
     Write-StartupLog "HTTP server listening on http://127.0.0.1:$port/"
 
+    try {
+        Write-AtomicUtf8Text $RunningLockFile (ConvertTo-SafeJson @{
+            processId = $PID
+            port      = $port
+            token     = $token
+            url       = $appUrl
+            scriptDir = $ScriptDir
+            scriptSig = $scriptSig
+        })
+    } catch {}
+
     $openDragTray = {
         if ($null -eq $script:DragTrayProc -or $script:DragTrayProc.HasExited) {
             $trayScript = Join-Path $ScriptDir 'DragTray.ps1'
@@ -58,43 +195,9 @@ try {
         }
     }
 
-    function Open-UCLAssetsBrowser {
-        param([string]$Url)
-        $edgeCandidates = @(
-            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
-            "${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe",
-            "${env:LOCALAPPDATA}\Microsoft\Edge\Application\msedge.exe"
-        )
-        $edge = $edgeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
-        if ($edge) {
-            try {
-                Start-Process -FilePath $edge -ArgumentList "--app=`"$Url`""
-                return
-            } catch {
-                Write-StartupLog "Edge launch failed, trying fallback: $($_.Exception.Message)"
-            }
-        }
-
-        $chromeCandidates = @(
-            "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe",
-            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
-            "${env:LOCALAPPDATA}\Google\Chrome\Application\chrome.exe"
-        )
-        $chrome = $chromeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
-        if ($chrome) {
-            try {
-                Start-Process -FilePath $chrome -ArgumentList "--app=`"$Url`""
-                return
-            } catch {
-                Write-StartupLog "Chrome launch failed, falling back to default browser: $($_.Exception.Message)"
-            }
-        }
-
-        Start-Process -FilePath $Url
-    }
-
     # System Tray Icon for clean control & exit
     $script:Running = $true
+    $onQuit = { $script:Running = $false }
     $notify = New-Object System.Windows.Forms.NotifyIcon
     $notify.Icon = [System.Drawing.SystemIcons]::Application
     $notify.Text = "UCLAssets (Port $port)"
@@ -117,7 +220,7 @@ try {
     while ($script:Running) {
         while ($listener.Pending()) {
             $client = $listener.AcceptTcpClient()
-            Invoke-HandleHttpClient -Client $client -Ctx $ctx -Token $token -WebDir $WebDir -Port $port -OnOpenDragTray $openDragTray
+            Invoke-HandleHttpClient -Client $client -Ctx $ctx -Token $token -WebDir $WebDir -Port $port -OnOpenDragTray $openDragTray -OnQuit $onQuit
         }
         if (([DateTime]::UtcNow - $lastStreamCheck).TotalSeconds -ge 60) {
             $lastStreamCheck = [DateTime]::UtcNow
@@ -160,6 +263,16 @@ try {
     }
     if ($null -ne $script:DragTrayProc -and -not $script:DragTrayProc.HasExited) {
         try { $script:DragTrayProc.Kill() } catch {}
+    }
+    if ([System.IO.File]::Exists($RunningLockFile)) {
+        try {
+            $cur = ConvertFrom-SafeJson (Read-Utf8Text $RunningLockFile)
+            $curPid = 0
+            if ($cur['processId']) { [void][int]::TryParse([string]$cur['processId'], [ref]$curPid) }
+            if ($curPid -eq $PID) {
+                [System.IO.File]::Delete($RunningLockFile)
+            }
+        } catch {}
     }
 }
 

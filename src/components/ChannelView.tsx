@@ -54,14 +54,26 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const sendToDragTray = useAppStore((s) => s.sendToDragTray);
   const addToast = useAppStore((s) => s.addToast);
 
+  const pendingIndexFolder = useAppStore((s) => s.pendingIndexFolder);
+  const setPendingIndexFolder = useAppStore((s) => s.setPendingIndexFolder);
+
   const [openFacetKey, setOpenFacetKey] = useState<string | null>(null);
   const [showIndexModal, setShowIndexModal] = useState(false);
+  const [autoIndexConfig, setAutoIndexConfig] = useState<{ initialPath: string; autoStart: boolean } | null>(null);
   const [showUrlModal, setShowUrlModal] = useState(false);
   const [paletteTargetIds, setPaletteTargetIds] = useState<string[] | null>(null);
   const [bulkTagIds, setBulkTagIds] = useState<string[] | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const channel = catalog.channels[channelId];
+
+  useEffect(() => {
+    if (pendingIndexFolder && pendingIndexFolder.channelId === channelId) {
+      setAutoIndexConfig({ initialPath: pendingIndexFolder.folderPath, autoStart: true });
+      setShowIndexModal(true);
+      setPendingIndexFolder(null);
+    }
+  }, [pendingIndexFolder, channelId, setPendingIndexFolder]);
 
   useEffect(() => {
     const closeDropdown = () => setOpenFacetKey(null);
@@ -458,7 +470,15 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
       />
 
       {showIndexModal && (
-        <IndexFolderModal channelId={channelId} onClose={() => setShowIndexModal(false)} />
+        <IndexFolderModal
+          channelId={channelId}
+          initialPath={autoIndexConfig?.initialPath}
+          autoStart={autoIndexConfig?.autoStart}
+          onClose={() => {
+            setShowIndexModal(false);
+            setAutoIndexConfig(null);
+          }}
+        />
       )}
       {showUrlModal && (
         <AddUrlModal channelId={channelId} onClose={() => setShowUrlModal(false)} />

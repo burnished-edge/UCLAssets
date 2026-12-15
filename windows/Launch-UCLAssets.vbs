@@ -17,22 +17,54 @@ If Not fso.FolderExists(logDir) Then
     fso.CreateFolder(logDir)
 End If
 
-launcherLog = fso.BuildPath(logDir, "launcher.log")
-Set lf = fso.CreateTextFile(launcherLog, True)
-lf.Close
+On Error Resume Next
+Set logFolder = fso.GetFolder(logDir)
+For Each oldFile In logFolder.Files
+    fn = LCase(oldFile.Name)
+    If fn = "launcher.log" Or (Left(fn, 9) = "launcher_" And Right(fn, 4) = ".log") Then
+        fso.DeleteFile oldFile.Path, True
+    End If
+Next
+Err.Clear
+On Error GoTo 0
+
+Randomize
+d = Now
+ts = Year(d) & Right("0" & Month(d), 2) & Right("0" & Day(d), 2) & "_" & Right("0" & Hour(d), 2) & Right("0" & Minute(d), 2) & Right("0" & Second(d), 2)
+randNum = Int((899999 * Rnd) + 100000)
+launcherLog = fso.BuildPath(logDir, "launcher_" & ts & "_" & randNum & ".log")
 
 cmd = "cmd.exe /c ""powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File """ & psScript & """ 2>> """ & launcherLog & """"""
 shell.Run cmd, 0, False
 
-WScript.Sleep 2000
+WScript.Sleep 2500
 If fso.FileExists(launcherLog) Then
-    If fso.GetFile(launcherLog).Size > 0 Then
-        Set ts = fso.OpenTextFile(launcherLog, 1)
-        errText = ts.ReadAll()
-        ts.Close
-        If Len(errText) > 900 Then
-            errText = Left(errText, 900) & "..."
+    logSize = 0
+    On Error Resume Next
+    logSize = fso.GetFile(launcherLog).Size
+    If Err.Number <> 0 Then
+        logSize = 0
+        Err.Clear
+    End If
+    On Error GoTo 0
+
+    If logSize > 0 Then
+        errText = ""
+        On Error Resume Next
+        Set tf = fso.OpenTextFile(launcherLog, 1)
+        errText = tf.ReadAll()
+        tf.Close
+        On Error GoTo 0
+        If Len(Trim(errText)) > 0 Then
+            If Len(errText) > 900 Then
+                errText = Left(errText, 900) & "..."
+            End If
+            MsgBox "UCLAssets failed to start:" & vbCrLf & vbCrLf & Trim(errText) & vbCrLf & vbCrLf & "Log: " & launcherLog, vbCritical, "UCLAssets Launcher Error"
         End If
-        MsgBox "UCLAssets failed to start:" & vbCrLf & vbCrLf & Trim(errText) & vbCrLf & vbCrLf & "Log: " & launcherLog, vbCritical, "UCLAssets Launcher Error"
+    Else
+        On Error Resume Next
+        fso.DeleteFile launcherLog, True
+        Err.Clear
+        On Error GoTo 0
     End If
 End If

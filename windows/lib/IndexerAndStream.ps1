@@ -37,6 +37,116 @@ function Test-ShouldIncludeFile {
     return $true
 }
 
+function Discover-IndexableFiles {
+    param($Options)
+    $incGlobs = @((Ensure-ArrayList $Options['includeGlobs']) | ForEach-Object { [string]$_ })
+    $excGlobs = @((Ensure-ArrayList $Options['excludeGlobs']) | ForEach-Object { [string]$_ })
+
+    $candidates = New-Object System.Collections.ArrayList
+    $errors = New-Object System.Collections.ArrayList
+    $subfolderCount = 0
+    $skippedBackups = 0
+    $aecPrimary = @('.rvt', '.rfa', '.rte', '.rft', '.dwg', '.dxf', '.skp', '.3dm', '.ifc')
+    $sidecarImgExts = @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp')
+
+    foreach ($rawP in (Ensure-ArrayList $Options['paths'])) {
+        $trimmed = ([string]$rawP).Trim().Trim('"')
+        if (-not $trimmed) { continue }
+        if ($trimmed.Length -gt 3 -and -not ($trimmed -match '^\\\\[^\\]+\\[^\\]+\\?$')) {
+            $trimmed = $trimmed.TrimEnd('\', '/')
+        }
+        $resolved = $null
+        try {
+            $resolved = [System.IO.Path]::GetFullPath($trimmed)
+        } catch {
+            [void]$errors.Add("Invalid path ${trimmed}: $($_.Exception.Message)")
+            continue
+        }
+
+        if ([System.IO.File]::Exists($resolved)) {
+            $fn = [System.IO.Path]::GetFileName($resolved)
+            if ($fn -match '\.\d{4}\.(rvt|rfa|rte|rft)$') {
+                $skippedBackups++
+            } elseif (Test-ShouldIncludeFile $fn $fn $incGlobs $excGlobs) {
+                [void]$candidates.Add(@{ filePath = $resolved; relSegments = @() })
+            }
+        } elseif ([System.IO.Directory]::Exists($resolved)) {
+            $rootName = (New-Object System.IO.DirectoryInfo($resolved)).Name
+            $queue = New-Object 'System.Collections.Generic.Queue[hashtable]'
+            $queue.Enqueue(@{ dir = $resolved; segs = @() })
+
+            while ($queue.Count -gt 0) {
+                $node = $queue.Dequeue()
+                $curDir = [string]$node['dir']
+                $segs = @($node['segs'])
+
+                $isCatalogRoot = [System.IO.File]::Exists([System.IO.Path]::Combine($curDir, 'catalog.meta.json'))
+
+                $files = @()
+                try {
+                    $files = [System.IO.Directory]::GetFiles($curDir)
+                } catch {
+                    [void]$errors.Add("Cannot read files in ${curDir}: $($_.Exception.Message)")
+                    $files = @()
+                }
+
+                $dirs = @()
+                try {
+                    $dirs = [System.IO.Directory]::GetDirectories($curDir)
+                } catch {
+                    [void]$errors.Add("Cannot list subfolders in ${curDir}: $($_.Exception.Message)")
+                    $dirs = @()
+                }
+
+                $aecStems = @{}
+                foreach ($f in $files) {
+                    $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+                    if ($aecPrimary -contains $ext) {
+                        $aecStems[[System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()] = $true
+                    }
+                }
+
+                foreach ($f in $files) {
+                    $fn = [System.IO.Path]::GetFileName($f)
+                    if ($fn.StartsWith('.uclassets')) { continue }
+                    if ($isCatalogRoot -and ($fn -ieq 'catalog.meta.json' -or $fn -ieq 'snapshot.json')) { continue }
+                    if ($fn -match '\.\d{4}\.(rvt|rfa|rte|rft)$') {
+                        $skippedBackups++
+                        continue
+                    }
+                    $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+                    $stem = [System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()
+                    if (($sidecarImgExts -contains $ext) -and $aecStems.ContainsKey($stem)) { continue }
+                    $rel = if ($segs.Count -gt 0) { "$($segs -join '/')/$fn" } else { $fn }
+                    if (Test-ShouldIncludeFile $fn $rel $incGlobs $excGlobs) {
+                        [void]$candidates.Add(@{ filePath = $f; relSegments = @($rootName) + $segs })
+                    }
+                }
+
+                foreach ($d in $dirs) {
+                    $dn = [System.IO.Path]::GetFileName($d)
+                    $dnLow = $dn.ToLowerInvariant()
+                    if ($dnLow -eq 'thumbnails' -or $dnLow -eq '.thumbs' -or $dn.StartsWith('.uclassets')) { continue }
+                    if ($isCatalogRoot -and ($dnLow -eq 'ops' -or $dnLow -eq 'thumbs' -or $dnLow -eq 'locks')) { continue }
+                    $subfolderCount++
+                    $nextSegs = $segs + @($dn)
+                    $queue.Enqueue(@{ dir = $d; segs = $nextSegs })
+                }
+            }
+        } else {
+            [void]$errors.Add("Path not found: $trimmed")
+        }
+    }
+
+    return @{
+        entries        = $candidates
+        totalFiles     = $candidates.Count
+        subfolderCount = $subfolderCount
+        skippedBackups = $skippedBackups
+        errors         = $errors
+    }
+}
+
 function Invoke-IndexPathsIntoChannel {
     param($Ctx, $Options)
     Sync-CatalogStore -Ctx $Ctx | Out-Null
@@ -45,8 +155,6 @@ function Invoke-IndexPathsIntoChannel {
 
     $mode = if ($Options['folderTagMode']) { [string]$Options['folderTagMode'] } else { 'folder_key' }
     $depthMap = Ensure-ArrayList $Options['depthKeyMap']
-    $incGlobs = @((Ensure-ArrayList $Options['includeGlobs']) | ForEach-Object { [string]$_ })
-    $excGlobs = @((Ensure-ArrayList $Options['excludeGlobs']) | ForEach-Object { [string]$_ })
     $skipDups = if ($Options.ContainsKey('skipDuplicates')) { [bool]$Options['skipDuplicates'] } else { $true }
     $updateExisting = [bool]$Options['updateExisting']
     $staticTags = Ensure-Hashtable $Options['staticTags']
@@ -60,63 +168,31 @@ function Invoke-IndexPathsIntoChannel {
 
     $candidates = New-Object System.Collections.ArrayList
     $errors = New-Object System.Collections.ArrayList
-    $aecPrimary = @('.rvt', '.rfa', '.rte', '.rft', '.dwg', '.dxf', '.skp', '.3dm', '.ifc')
-    $sidecarImgExts = @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp')
 
-    foreach ($rawP in (Ensure-ArrayList $Options['paths'])) {
-        $trimmed = ([string]$rawP).Trim().Trim('"')
-        if (-not $trimmed) { continue }
-        $resolved = [System.IO.Path]::GetFullPath($trimmed)
-        if ([System.IO.File]::Exists($resolved)) {
-            $fn = [System.IO.Path]::GetFileName($resolved)
-            if (Test-ShouldIncludeFile $fn $fn $incGlobs $excGlobs) {
-                [void]$candidates.Add(@{ filePath = $resolved; relSegments = @() })
-            }
-        } elseif ([System.IO.Directory]::Exists($resolved)) {
-            $rootName = [System.IO.Path]::GetFileName($resolved)
-            $walk = $null
-            $walk = {
-                param([string]$dir, [string[]]$segs)
-                $dirLeaf = [System.IO.Path]::GetFileName($dir).ToLowerInvariant()
-                if ($dirLeaf -eq 'thumbnails' -or $dirLeaf -eq '.thumbs') { return }
-                try { $files = [System.IO.Directory]::GetFiles($dir) } catch { return }
-                try { $dirs = [System.IO.Directory]::GetDirectories($dir) } catch { $dirs = @() }
-
-                $aecStems = @{}
-                foreach ($f in $files) {
-                    $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
-                    if ($aecPrimary -contains $ext) {
-                        $aecStems[[System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()] = $true
-                    }
-                }
-                foreach ($f in $files) {
-                    $fn = [System.IO.Path]::GetFileName($f)
-                    if ($fn.StartsWith('.uclassets')) { continue }
-                    $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
-                    $stem = [System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()
-                    if (($sidecarImgExts -contains $ext) -and $aecStems.ContainsKey($stem)) { continue }
-                    $rel = if ($segs.Count -gt 0) { "$($segs -join '/')/$fn" } else { $fn }
-                    if (Test-ShouldIncludeFile $fn $rel $incGlobs $excGlobs) {
-                        [void]$candidates.Add(@{ filePath = $f; relSegments = @($rootName) + $segs })
-                    }
-                }
-                foreach ($d in $dirs) {
-                    $dn = [System.IO.Path]::GetFileName($d)
-                    if (-not $dn.StartsWith('.uclassets')) { & $walk $d ($segs + @($dn)) }
-                }
-            }
-            & $walk $resolved @()
-        } else {
-            [void]$errors.Add("Path not found: $trimmed")
+    if ($Options.ContainsKey('discoveredEntries') -and $null -ne $Options['discoveredEntries']) {
+        foreach ($rawEnt in (Ensure-ArrayList $Options['discoveredEntries'])) {
+            $ent = Ensure-Hashtable $rawEnt
+            $fp = [string]$ent['filePath']
+            if ([string]::IsNullOrWhiteSpace($fp)) { continue }
+            $segsList = Ensure-ArrayList $ent['relSegments']
+            [void]$candidates.Add(@{ filePath = $fp; relSegments = @($segsList) })
         }
+    } else {
+        $disc = Discover-IndexableFiles -Options $Options
+        $candidates = $disc['entries']
+        $errors = $disc['errors']
     }
 
     $toUpsert = New-Object System.Collections.ArrayList
-    $added = 0; $updated = 0; $skipped = 0
+    $added = 0; $updated = 0; $skipped = 0; $procCount = 0
     $now = [DateTime]::UtcNow.ToString('o')
 
     foreach ($cand in $candidates) {
-        $fp = [string]$cand.filePath
+        $procCount++
+        if (($procCount % 5) -eq 0) {
+            try { [System.Windows.Forms.Application]::DoEvents() } catch {}
+        }
+        $fp = [string]$cand['filePath']
         $norm = Normalize-ComparePath $fp
         $existing = $existingByPath[$norm]
         if ($null -ne $existing -and $skipDups -and -not $updateExisting) {
@@ -130,7 +206,7 @@ function Invoke-IndexPathsIntoChannel {
 
         $extInfo = Get-AssetMetadataAndThumb -Ctx $Ctx -FilePath $fp
         $folderTags = @{}
-        $segs = @($cand.relSegments)
+        $segs = @($cand['relSegments'])
         $subSegs = if ($segs.Count -gt 1) { $segs[1..($segs.Count - 1)] } else { $segs }
         if ($mode -eq 'folder_key' -and $subSegs.Count -gt 0) {
             $folderTags['Folder'] = $subSegs

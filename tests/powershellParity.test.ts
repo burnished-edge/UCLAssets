@@ -50,6 +50,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       '/api/ops',
       '/api/personal-palettes',
       '/api/index/scan',
+      '/api/index/discover',
+      '/api/app/quit',
       '/api/thumbs/',
       '/api/thumbs/upload',
       '/api/thumbs/item/',
@@ -75,7 +77,19 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       expect(psHttp).toContain(route);
     }
 
-    expect(fs.existsSync(path.join(ROOT, 'windows', 'Launch-UCLAssets.vbs'))).toBe(true);
+    const vbsPath = path.join(ROOT, 'windows', 'Launch-UCLAssets.vbs');
+    expect(fs.existsSync(vbsPath)).toBe(true);
+    const vbs = fs.readFileSync(vbsPath, 'utf8');
+    expect(vbs).toContain('launcher_');
+    expect(vbs).not.toMatch(/CreateTextFile\s*\(\s*launcherLog/i);
+
+    const startPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'Start-UCLAssets.ps1'), 'utf8');
+    expect(startPs1).toContain('running.json');
+
+    const aecParsers = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'AecParsers.ps1'), 'utf8');
+    expect(aecParsers).toContain('Array]::IndexOf');
+    expect(aecParsers).toContain('Buffer]::BlockCopy');
+
     expect(fs.existsSync(path.join(ROOT, 'windows', 'Launch-UCLAssets.cmd'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'windows', 'web', 'index.html'))).toBe(true);
   });

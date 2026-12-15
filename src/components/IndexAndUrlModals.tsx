@@ -1,26 +1,64 @@
-import React, { useState } from 'react';
-import { FolderOpen, Globe, Loader2, Tags, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, FolderOpen, Globe, Loader2, Square, Tags, X } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import type { ContentItem, FolderTagMode } from '../types/catalog';
 
+const SCAN_BATCH_SIZE = 8;
+
+function fileBaseName(p: string): string {
+  const parts = p.split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+
 export const IndexFolderModal: React.FC<{
   channelId: string;
   onClose: () => void;
-}> = ({ channelId, onClose }) => {
+  initialPath?: string;
+  autoStart?: boolean;
+}> = ({ channelId, onClose, initialPath, autoStart }) => {
   const capabilities = useAppStore((s) => s.capabilities);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
   const addToast = useAppStore((s) => s.addToast);
 
-  const [pathsText, setPathsText] = useState('');
+  const [pathsText, setPathsText] = useState(initialPath ?? '');
   const [includeGlobs, setIncludeGlobs] = useState('');
   const [excludeGlobs, setExcludeGlobs] = useState('');
   const [folderTagMode, setFolderTagMode] = useState<FolderTagMode>('folder_key');
   const [depthMapText, setDepthMapText] = useState('Discipline, Category, Subcategory');
   const [staticTagsText, setStaticTagsText] = useState('');
   const [skipDuplicates, setSkipDuplicates] = useState(true);
-  const [scanning, setScanning] = useState(false);
+  const [phase, setPhase] = useState<'idle' | 'discovering' | 'scanning' | 'empty' | 'done'>('idle');
+  const [discoverInfo, setDiscoverInfo] = useState<{
+    totalFiles: number;
+    subfolderCount: number;
+    skippedBackups: number;
+    errors: string[];
+  } | null>(null);
+  const [progress, setProgress] = useState<{
+    processed: number;
+    total: number;
+    added: number;
+    updated: number;
+    skippedDuplicates: number;
+    currentFile: string;
+    errors: string[];
+  } | null>(null);
+
+  const cancelRequestedRef = useRef(false);
+  const autoStartedRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelRequestedRef.current = true;
+    };
+  }, []);
+
+  const isBusy = phase === 'discovering' || phase === 'scanning';
 
   const handleBrowse = async () => {
     try {
@@ -35,60 +73,181 @@ export const IndexFolderModal: React.FC<{
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const paths = pathsText
-      .split(/\r?\n/)
-      .map((p) => p.trim())
-      .filter(Boolean);
-    if (paths.length === 0) return;
+  const runScan = useCallback(
+    async (overridePaths?: string[]) => {
+      const paths = (
+        overridePaths ??
+        pathsText
+          .split(/\r?\n/)
+          .map((p) => p.trim())
+          .filter(Boolean)
+      ).filter(Boolean);
+      if (paths.length === 0) return;
 
-    const staticTags: Record<string, string[]> = {};
-    for (const part of staticTagsText.split(',')) {
-      const idx = part.indexOf(':');
-      if (idx > 0) {
-        const k = part.slice(0, idx).trim();
-        const v = part.slice(idx + 1).trim();
-        if (k && v) {
-          staticTags[k] = [...(staticTags[k] ?? []), v];
+      const staticTags: Record<string, string[]> = {};
+      for (const part of staticTagsText.split(',')) {
+        const idx = part.indexOf(':');
+        if (idx > 0) {
+          const k = part.slice(0, idx).trim();
+          const v = part.slice(idx + 1).trim();
+          if (k && v) {
+            staticTags[k] = [...(staticTags[k] ?? []), v];
+          }
         }
       }
-    }
 
-    setScanning(true);
-    try {
-      const res = await api.scanPaths({
-        channelId,
-        paths,
-        includeGlobs: includeGlobs
-          .split(',')
-          .map((g) => g.trim())
-          .filter(Boolean),
-        excludeGlobs: excludeGlobs
-          .split(',')
-          .map((g) => g.trim())
-          .filter(Boolean),
-        folderTagMode,
-        depthKeyMap: depthMapText
-          .split(',')
-          .map((k) => k.trim())
-          .filter(Boolean),
-        staticTags,
-        skipDuplicates,
-      });
-      await refreshCatalog();
-      addToast(
-        `Indexed ${res.added} file(s)` +
-          (res.skippedDuplicates ? `, skipped ${res.skippedDuplicates} duplicate(s)` : '') +
-          (res.errors.length ? ` (${res.errors.length} path error)` : ''),
-        res.errors.length && res.added === 0 ? 'error' : 'success'
-      );
-      onClose();
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      setScanning(false);
+      const incList = includeGlobs
+        .split(',')
+        .map((g) => g.trim())
+        .filter(Boolean);
+      const excList = excludeGlobs
+        .split(',')
+        .map((g) => g.trim())
+        .filter(Boolean);
+      const depthKeys = depthMapText
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+
+      cancelRequestedRef.current = false;
+      setPhase('discovering');
+      setDiscoverInfo(null);
+      setProgress(null);
+
+      try {
+        const disc = await api.discoverPaths({
+          paths,
+          includeGlobs: incList,
+          excludeGlobs: excList,
+        });
+        if (!mountedRef.current || cancelRequestedRef.current) return;
+
+        setDiscoverInfo({
+          totalFiles: disc.totalFiles,
+          subfolderCount: disc.subfolderCount,
+          skippedBackups: disc.skippedBackups,
+          errors: disc.errors,
+        });
+
+        if (disc.totalFiles === 0) {
+          setPhase('empty');
+          return;
+        }
+
+        setPhase('scanning');
+        let totalAdded = 0;
+        let totalUpdated = 0;
+        let totalSkipped = 0;
+        const allErrors: string[] = [...disc.errors];
+
+        setProgress({
+          processed: 0,
+          total: disc.totalFiles,
+          added: 0,
+          updated: 0,
+          skippedDuplicates: 0,
+          currentFile: fileBaseName(disc.entries[0].filePath),
+          errors: [...allErrors],
+        });
+
+        let processed = 0;
+        for (let i = 0; i < disc.entries.length; i += SCAN_BATCH_SIZE) {
+          if (!mountedRef.current || cancelRequestedRef.current) break;
+          const batch = disc.entries.slice(i, i + SCAN_BATCH_SIZE);
+          setProgress((prev) =>
+            prev ? { ...prev, currentFile: fileBaseName(batch[0].filePath) } : prev
+          );
+
+          const res = await api.scanPaths({
+            channelId,
+            paths,
+            includeGlobs: incList,
+            excludeGlobs: excList,
+            folderTagMode,
+            depthKeyMap: depthKeys,
+            staticTags,
+            skipDuplicates,
+            discoveredEntries: batch,
+          });
+          if (!mountedRef.current) return;
+
+          totalAdded += res.added;
+          totalUpdated += res.updated;
+          totalSkipped += res.skippedDuplicates;
+          if (res.errors?.length) allErrors.push(...res.errors);
+          processed = Math.min(disc.totalFiles, i + batch.length);
+
+          setProgress({
+            processed,
+            total: disc.totalFiles,
+            added: totalAdded,
+            updated: totalUpdated,
+            skippedDuplicates: totalSkipped,
+            currentFile: fileBaseName(batch[batch.length - 1].filePath),
+            errors: [...allErrors],
+          });
+
+          await refreshCatalog();
+        }
+
+        if (!mountedRef.current) return;
+
+        if (cancelRequestedRef.current) {
+          addToast(
+            `Stopped after indexing ${processed} of ${disc.totalFiles} file(s) (${totalAdded} added` +
+              (totalSkipped ? `, ${totalSkipped} skipped` : '') +
+              ')',
+            'info'
+          );
+          setPhase('done');
+        } else {
+          addToast(
+            `Indexed ${totalAdded} file(s) across ${disc.subfolderCount} subfolder(s)` +
+              (totalSkipped ? `, skipped ${totalSkipped} duplicate(s)` : '') +
+              (allErrors.length ? ` (${allErrors.length} error)` : ''),
+            allErrors.length && totalAdded === 0 ? 'error' : 'success'
+          );
+          if (allErrors.length === 0) {
+            onClose();
+          } else {
+            setPhase('done');
+          }
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        addToast(err instanceof Error ? err.message : String(err), 'error');
+        setPhase('idle');
+      }
+    },
+    [
+      pathsText,
+      staticTagsText,
+      includeGlobs,
+      excludeGlobs,
+      depthMapText,
+      channelId,
+      folderTagMode,
+      skipDuplicates,
+      refreshCatalog,
+      addToast,
+      onClose,
+    ]
+  );
+
+  useEffect(() => {
+    if (autoStart && initialPath?.trim() && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      void runScan([initialPath.trim()]);
     }
+  }, [autoStart, initialPath, runScan]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (phase === 'done') {
+      onClose();
+      return;
+    }
+    await runScan();
   };
 
   return (
@@ -96,15 +255,27 @@ export const IndexFolderModal: React.FC<{
       <form className="modal-card" onSubmit={handleSubmit}>
         <div className="modal-header">
           <strong>Index Folders or Files (Non-Destructive)</strong>
-          <button type="button" className="icon-btn" onClick={onClose}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              cancelRequestedRef.current = true;
+              onClose();
+            }}
+          >
             <X size={16} />
           </button>
         </div>
         <div className="modal-body">
+          <div className="info-callout">
+            Recursively scans the folder(s) below and <strong>all nested subfolders</strong> in
+            place without moving or modifying any Revit/CAD files.
+          </div>
+
           <div className="form-field">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <label htmlFor="index-paths-input">Folder / File Paths (one per line)</label>
-              <button type="button" className="btn btn-sm" onClick={handleBrowse}>
+              <button type="button" className="btn btn-sm" onClick={handleBrowse} disabled={isBusy}>
                 <FolderOpen size={13} />{' '}
                 {capabilities?.supportsNativeDialogs ? 'Browse Folder' : 'Pick Folder'}
               </button>
@@ -114,6 +285,7 @@ export const IndexFolderModal: React.FC<{
               className="textarea mono"
               rows={3}
               required
+              disabled={isBusy}
               value={pathsText}
               onChange={(e) => setPathsText(e.target.value)}
               placeholder={'\\\\Server01\\BIM_Library\\Revit_Details\nZ:\\CAD_Standards'}
@@ -125,6 +297,7 @@ export const IndexFolderModal: React.FC<{
               <label>Include Patterns (optional)</label>
               <input
                 className="input mono"
+                disabled={isBusy}
                 value={includeGlobs}
                 onChange={(e) => setIncludeGlobs(e.target.value)}
                 placeholder="*.rvt, *.rfa, *.dwg, *.pdf"
@@ -134,6 +307,7 @@ export const IndexFolderModal: React.FC<{
               <label>Exclude Patterns (optional)</label>
               <input
                 className="input mono"
+                disabled={isBusy}
                 value={excludeGlobs}
                 onChange={(e) => setExcludeGlobs(e.target.value)}
                 placeholder="*Archive*, *.bak"
@@ -145,6 +319,7 @@ export const IndexFolderModal: React.FC<{
             <label>Folder Hierarchy Auto-Tagging</label>
             <select
               className="select"
+              disabled={isBusy}
               value={folderTagMode}
               onChange={(e) => setFolderTagMode(e.target.value as FolderTagMode)}
             >
@@ -159,6 +334,7 @@ export const IndexFolderModal: React.FC<{
               <label>Depth Key Mapping (comma-separated, outer → inner)</label>
               <input
                 className="input"
+                disabled={isBusy}
                 value={depthMapText}
                 onChange={(e) => setDepthMapText(e.target.value)}
                 placeholder="Discipline, Category, Subcategory"
@@ -170,6 +346,7 @@ export const IndexFolderModal: React.FC<{
             <label>Additional Static Tags (optional, Key: Value comma-separated)</label>
             <input
               className="input"
+              disabled={isBusy}
               value={staticTagsText}
               onChange={(e) => setStaticTagsText(e.target.value)}
               placeholder="Library: UCLA Campus Standards, Unit: Imperial"
@@ -179,19 +356,142 @@ export const IndexFolderModal: React.FC<{
           <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <input
               type="checkbox"
+              disabled={isBusy}
               checked={skipDuplicates}
               onChange={(e) => setSkipDuplicates(e.target.checked)}
             />
             Skip duplicate file paths already indexed in this Channel
           </label>
+
+          {phase === 'discovering' && (
+            <div className="info-callout" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Loader2 size={15} className="spin" />
+              <span>Discovering files across folders and subfolders...</span>
+            </div>
+          )}
+
+          {phase === 'empty' && discoverInfo && (
+            <div className="panel-card" style={{ borderColor: 'var(--accent-gold)', padding: '10px 12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                <AlertTriangle size={15} color="var(--accent-gold)" />
+                <span>
+                  0 matching files found across {discoverInfo.subfolderCount} subfolder(s)
+                </span>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                {discoverInfo.skippedBackups > 0 && (
+                  <div>
+                    Skipped {discoverInfo.skippedBackups} Revit backup file(s) (e.g. <code className="mono">.0001.rvt</code>).
+                  </div>
+                )}
+                {discoverInfo.errors.length > 0 ? (
+                  <div style={{ color: 'var(--accent-danger)', marginTop: 4 }}>
+                    {discoverInfo.errors.slice(0, 4).map((er, idx) => (
+                      <div key={idx} className="mono">
+                        {er}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div>
+                    Check that the folder path is reachable from Windows Explorer and verify Include/Exclude filters.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {(phase === 'scanning' || phase === 'done') && progress && (
+            <div
+              className="panel-card"
+              style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 12.5,
+                }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
+                  {phase === 'scanning' ? (
+                    <Loader2 size={14} className="spin" color="var(--accent-primary)" />
+                  ) : (
+                    <CheckCircle2 size={14} color="var(--accent-success)" />
+                  )}
+                  <span>
+                    Indexed {progress.processed} / {progress.total} file(s)
+                    {discoverInfo ? ` across ${discoverInfo.subfolderCount} subfolder(s)` : ''}
+                  </span>
+                </span>
+                <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {Math.round((progress.processed / Math.max(1, progress.total)) * 100)}%
+                </span>
+              </div>
+
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${Math.round((progress.processed / Math.max(1, progress.total)) * 100)}%`,
+                  }}
+                />
+              </div>
+
+              {phase === 'scanning' && progress.currentFile && (
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-muted)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Processing: {progress.currentFile}
+                </div>
+              )}
+
+              {phase === 'done' && (
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  Added {progress.added}, skipped {progress.skippedDuplicates} duplicate(s)
+                  {progress.errors.length > 0 ? `, ${progress.errors.length} error(s)` : ''}.
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <div className="modal-footer">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              cancelRequestedRef.current = true;
+              onClose();
+            }}
+          >
+            {phase === 'done' ? 'Close' : 'Cancel'}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={scanning}>
-            {scanning && <Loader2 size={13} />} {scanning ? 'Indexing...' : 'Index in Place'}
-          </button>
+          {phase === 'scanning' ? (
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => {
+                cancelRequestedRef.current = true;
+              }}
+            >
+              <Square size={12} /> Stop
+            </button>
+          ) : (
+            phase !== 'done' && (
+              <button type="submit" className="btn btn-primary" disabled={isBusy}>
+                {isBusy && <Loader2 size={13} className="spin" />}{' '}
+                {phase === 'discovering' ? 'Scanning Subfolders...' : 'Index in Place'}
+              </button>
+            )
+          )}
         </div>
       </form>
     </div>

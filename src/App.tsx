@@ -13,6 +13,7 @@ import { TopBar } from './components/TopBar';
 
 export const App: React.FC = () => {
   const loading = useAppStore((s) => s.loading);
+  const appStopped = useAppStore((s) => s.appStopped);
   const route = useAppStore((s) => s.route);
   const init = useAppStore((s) => s.init);
   const rightLens = useAppStore((s) => s.rightLens);
@@ -35,6 +36,21 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [rightLens, setRightLens, clearSelection]);
+
+  if (appStopped) {
+    return (
+      <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+        <div className="panel-card" style={{ maxWidth: 480, textAlign: 'center' }}>
+          <h2 style={{ margin: '0 0 8px' }}>UCLAssets Has Been Stopped</h2>
+          <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 13 }}>
+            The local UCLAssets service has exited cleanly. You can close this window and relaunch
+            anytime using <code className="mono">Launch-UCLAssets.cmd</code> or{' '}
+            <code className="mono">Launch-UCLAssets.vbs</code>.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-shell">

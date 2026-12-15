@@ -15,14 +15,20 @@ $script:CfbfEndOfChain   = [uint32]4294967294
 
 function Find-BytePattern {
     param([byte[]]$Haystack, [byte[]]$Needle, [int]$StartIndex = 0)
-    if ($null -eq $Haystack -or $null -eq $Needle) { return -1 }
+    if ($null -eq $Haystack -or $null -eq $Needle -or $Needle.Length -eq 0) { return -1 }
     $limit = $Haystack.Length - $Needle.Length
-    for ($i = $StartIndex; $i -le $limit; $i++) {
+    $pos = if ($StartIndex -lt 0) { 0 } else { $StartIndex }
+    if ($pos -gt $limit) { return -1 }
+    $first = [byte]$Needle[0]
+    while ($pos -le $limit) {
+        $hit = [Array]::IndexOf($Haystack, $first, [int]$pos, [int]($limit - $pos + 1))
+        if ($hit -lt 0) { return -1 }
         $match = $true
-        for ($j = 0; $j -lt $Needle.Length; $j++) {
-            if ($Haystack[$i + $j] -ne $Needle[$j]) { $match = $false; break }
+        for ($j = 1; $j -lt $Needle.Length; $j++) {
+            if ($Haystack[$hit + $j] -ne $Needle[$j]) { $match = $false; break }
         }
-        if ($match) { return $i }
+        if ($match) { return $hit }
+        $pos = $hit + 1
     }
     return -1
 }
@@ -95,11 +101,17 @@ function Read-CfbfNamedStreams {
             $dCount++
         }
 
-        $fat = New-Object System.Collections.Generic.List[uint32]
+        $entriesPerSector = [int]($sectorSize / 4)
+        $totalFatEntries = $fatSectorIds.Count * $entriesPerSector
+        $fat = New-Object uint32[] $totalFatEntries
+        $fatByteOffset = 0
         foreach ($fsIdx in $fatSectorIds) {
             $fbuf = & $readSec $fsIdx
-            $cnt = [Math]::Floor($fbuf.Length / 4)
-            for ($i = 0; $i -lt $cnt; $i++) { $fat.Add([BitConverter]::ToUInt32($fbuf, $i * 4)) }
+            $copyBytes = [Math]::Min(([int][Math]::Floor($fbuf.Length / 4)) * 4, ($totalFatEntries * 4) - $fatByteOffset)
+            if ($copyBytes -gt 0) {
+                [System.Buffer]::BlockCopy($fbuf, 0, $fat, $fatByteOffset, $copyBytes)
+                $fatByteOffset += $copyBytes
+            }
         }
 
         $readChain = {
@@ -112,7 +124,7 @@ function Read-CfbfNamedStreams {
                 $b = & $readSec $sec
                 if ($b.Length -eq 0) { break }
                 $ms.Write($b, 0, $b.Length)
-                $sec = if ($sec -lt $fat.Count) { $fat[[int]$sec] } else { $script:CfbfEndOfChain }
+                $sec = if ($sec -lt $fat.Length) { $fat[[int]$sec] } else { $script:CfbfEndOfChain }
             }
             $arr = $ms.ToArray()
             $ms.Dispose()
@@ -155,8 +167,11 @@ function Read-CfbfNamedStreams {
                     $mfBytes = if ([int64]$firstMiniFatSector -lt $script:CfbfMaxRegSector -and $numMiniFatSectors -gt 0) {
                         & $readChain $firstMiniFatSector ($numMiniFatSectors * $sectorSize)
                     } else { [byte[]]@() }
-                    $miniFat = New-Object System.Collections.Generic.List[uint32]
-                    for ($i = 0; $i + 4 -le $mfBytes.Length; $i += 4) { $miniFat.Add([BitConverter]::ToUInt32($mfBytes, $i)) }
+                    $mfCount = [int][Math]::Floor($mfBytes.Length / 4)
+                    $miniFat = New-Object uint32[] $mfCount
+                    if ($mfCount -gt 0) {
+                        [System.Buffer]::BlockCopy($mfBytes, 0, $miniFat, 0, $mfCount * 4)
+                    }
                     $miniStream = & $readChain $rootEntry.start $rootEntry.size
                 }
                 $msOut = New-Object System.IO.MemoryStream
@@ -170,7 +185,7 @@ function Read-CfbfNamedStreams {
                     $slice = [Math]::Min(64, [Math]::Min($rem, $miniStream.Length - $startOff))
                     $msOut.Write($miniStream, $startOff, [int]$slice)
                     $rem -= $slice
-                    $msec = if ($msec -lt $miniFat.Count) { $miniFat[[int]$msec] } else { $script:CfbfEndOfChain }
+                    $msec = if ($msec -lt $miniFat.Length) { $miniFat[[int]$msec] } else { $script:CfbfEndOfChain }
                 }
                 $results[$m.name] = $msOut.ToArray()
                 $msOut.Dispose()

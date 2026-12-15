@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   applyBulkPathReplace,
+  discoverIndexableFiles,
   indexPathsIntoChannel,
   previewBulkPathReplace,
   verifyAllPaths,
@@ -128,6 +129,67 @@ describe('Non-Destructive Indexing (500+ Files), Palette Safety & Bulk Path Repa
 
     const verify2 = verifyAllPaths(store);
     expect(verify2.brokenCount).toBe(0);
+
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('discovers nested subfolders, skips catalog internals and Revit backups, and indexes batched discoveredEntries', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'uclassets-disc-'));
+    const cfgDir = path.join(tmp, 'cfg');
+    const libRoot = path.join(tmp, 'RevitRoot');
+    const nestedDir = path.join(libRoot, 'Level1', 'Level2', 'Level3');
+    const thumbsDir = path.join(libRoot, 'Thumbnails');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(thumbsDir, { recursive: true });
+
+    // Co-locate a catalog inside libRoot to verify catalog internals are skipped during discovery
+    const store = new CatalogStore({ configDir: cfgDir });
+    store.initializeOrConnect(libRoot, true);
+    store.appendOp('CHANNEL_UPSERT', {
+      channel: {
+        id: 'ch-deep',
+        title: 'Deep Revit',
+        description: '',
+        cardColor: '#2774AE',
+        cardImageThumbId: null,
+        groupIds: [],
+        keyCardConfig: { enabled: false, layout: 'grid', keys: [], valueOverrides: {} },
+        tagOrder: [],
+        hiddenTagKeys: [],
+      },
+    });
+
+    const deep1 = path.join(nestedDir, 'Wall_Detail.rfa');
+    const deep2 = path.join(libRoot, 'Level1', 'Site_Plan.dwg');
+    const backup = path.join(nestedDir, 'Wall_Detail.0001.rfa');
+    const thumbSkip = path.join(thumbsDir, 'preview.jpg');
+    fs.writeFileSync(deep1, Buffer.from('FAKE_RFA_CONTENT'));
+    fs.writeFileSync(deep2, Buffer.from('AC1032_SITE'));
+    fs.writeFileSync(backup, Buffer.from('BACKUP_FILE'));
+    fs.writeFileSync(thumbSkip, Buffer.from('JPG'));
+
+    const disc = discoverIndexableFiles({ paths: [libRoot] });
+    expect(disc.errors).toEqual([]);
+    expect(disc.subfolderCount).toBeGreaterThanOrEqual(3);
+    expect(disc.skippedBackups).toBe(1);
+    expect(disc.totalFiles).toBe(2);
+    expect(disc.entries.map((e) => e.filePath).sort()).toEqual([deep2, deep1].sort());
+
+    // Index in two batches of 1
+    for (const entry of disc.entries) {
+      const res = await indexPathsIntoChannel(store, {
+        channelId: 'ch-deep',
+        paths: [libRoot],
+        folderTagMode: 'folder_key',
+        discoveredEntries: [entry],
+      });
+      expect(res.added).toBe(1);
+    }
+
+    const indexed = Object.values(store.getState().items);
+    expect(indexed.length).toBe(2);
+    const deepItem = indexed.find((i) => i.filePath === deep1)!;
+    expect(deepItem.tags['Folder']).toEqual(['Level1', 'Level2', 'Level3']);
 
     fs.rmSync(tmp, { recursive: true, force: true });
   });

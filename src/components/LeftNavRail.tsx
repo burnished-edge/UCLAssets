@@ -7,6 +7,7 @@ import {
   FolderSync,
   Home,
   Plus,
+  Power,
   Settings,
   User,
   Users,
@@ -26,6 +27,7 @@ export const LeftNavRail: React.FC = () => {
   const personalPalettes = useAppStore((s) => s.personalPalettes);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const savePersonalPalettes = useAppStore((s) => s.savePersonalPalettes);
+  const quitApp = useAppStore((s) => s.quitApp);
   const addToast = useAppStore((s) => s.addToast);
 
   const [showNewPalette, setShowNewPalette] = useState(false);
@@ -199,6 +201,14 @@ export const LeftNavRail: React.FC = () => {
           >
             <Settings size={16} />
             {!navCollapsed && <span className="nav-item-label">Settings</span>}
+          </button>
+          <button
+            className="nav-item"
+            onClick={() => void quitApp()}
+            title="Quit UCLAssets background service and close app"
+          >
+            <Power size={16} />
+            {!navCollapsed && <span className="nav-item-label">Quit App</span>}
           </button>
         </div>
       </aside>

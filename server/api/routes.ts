@@ -10,6 +10,7 @@ import type {
 } from '../../src/types/catalog.js';
 import {
   applyBulkPathReplace,
+  discoverIndexableFiles,
   indexPathsIntoChannel,
   normalizeComparePath,
   previewBulkPathReplace,
@@ -249,6 +250,21 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           status: ctx.store.getStatus(),
           catalog: ctx.store.getState(),
         });
+        return;
+      }
+
+      if (pathname === '/api/index/discover' && method === 'POST') {
+        const body = await readJsonBody<{
+          paths: string[];
+          includeGlobs?: string[];
+          excludeGlobs?: string[];
+        }>(req);
+        sendJson(res, 200, discoverIndexableFiles(body));
+        return;
+      }
+
+      if (pathname === '/api/app/quit' && method === 'POST') {
+        sendJson(res, 200, { ok: true, hostType: 'node' });
         return;
       }
 

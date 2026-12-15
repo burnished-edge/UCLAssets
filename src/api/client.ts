@@ -3,6 +3,7 @@ import type {
   CatalogOpType,
   CatalogState,
   CatalogStatus,
+  DiscoverResult,
   HostCapabilities,
   Palette,
   PathReplacePreviewRow,
@@ -257,5 +258,19 @@ export const api = {
     }>('/api/backup/import', {
       method: 'POST',
       body: JSON.stringify(backup),
+    }),
+  discoverPaths: (options: {
+    paths: string[];
+    includeGlobs?: string[];
+    excludeGlobs?: string[];
+  }) =>
+    apiRequest<DiscoverResult>('/api/index/discover', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+  quitApp: () =>
+    apiRequest<{ ok: boolean; hostType: string }>('/api/app/quit', {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 };

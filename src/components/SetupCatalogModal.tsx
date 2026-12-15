@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, FolderOpen, HardDrive, Loader2, ShieldAlert, X } from 'lucide-react';
+import { CheckCircle2, FolderOpen, HardDrive, Info, Loader2, ShieldAlert, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 
@@ -90,12 +90,16 @@ export const SetupCatalogModal: React.FC = () => {
         </div>
 
         <div className="modal-body">
-          <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 12.5 }}>
-            Point UCLAssets to a shared network folder (e.g.{' '}
-            <code className="mono">\\Server\BIM-Library\.uclassets</code>) or local directory.
-            Multiple users can browse and edit simultaneously using conflict-free delta files — no
-            database server or admin rights required.
-          </p>
+          <div className="info-callout" style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+            <Info size={15} color="var(--accent-primary)" style={{ marginTop: 2, flexShrink: 0 }} />
+            <div>
+              <strong>What goes here:</strong> This folder stores UCLAssets&rsquo;s lightweight shared
+              catalog database &amp; cached thumbnails (recommended: a dedicated folder such as{' '}
+              <code className="mono">\\Server\BIM-Library\.uclassets</code>). Connecting here does{' '}
+              <strong>not</strong> auto-scan Revit files — next, create a Channel and click{' '}
+              <strong>Index Folder</strong> to scan your asset folders and subfolders in place.
+            </div>
+          </div>
 
           <div className="form-field">
             <label htmlFor="catalog-path-input">Shared Catalog Folder Path</label>
@@ -186,6 +190,12 @@ export const SetupCatalogModal: React.FC = () => {
               </div>
             </div>
           )}
+          {connecting && (
+            <div className="info-callout" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Loader2 size={14} className="spin" />
+              <span>Connecting to catalog folder and loading synced index...</span>
+            </div>
+          )}
         </div>
 
         <div className="modal-footer">
@@ -193,7 +203,7 @@ export const SetupCatalogModal: React.FC = () => {
             type="button"
             className="btn"
             onClick={handleTest}
-            disabled={!pathInput.trim() || testing}
+            disabled={!pathInput.trim() || testing || connecting}
           >
             {testing && <Loader2 size={13} className="spin" />} Test Path
           </button>
@@ -203,6 +213,7 @@ export const SetupCatalogModal: React.FC = () => {
             onClick={handleConnect}
             disabled={!pathInput.trim() || connecting}
           >
+            {connecting && <Loader2 size={13} className="spin" />}
             {connecting ? 'Connecting...' : 'Connect & Open Catalog'}
           </button>
         </div>
