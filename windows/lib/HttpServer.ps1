@@ -297,6 +297,11 @@ function Invoke-HandleHttpClient {
             Send-HttpJson $stream 200 @{ ok = $true; hostType = 'powershell' }
             if ($null -ne $OnQuit) { & $OnQuit }
         }
+        elseif ($pathname -eq '/api/app/install-shortcut' -and $method -eq 'POST') {
+            $scriptDirResolved = Split-Path -Parent $WebDir
+            $res = Install-UCLAssetsShortcuts -ScriptDir $scriptDirResolved -CreateDesktop $true -CreateStartMenu $true
+            Send-HttpJson $stream 200 $res
+        }
         elseif ($pathname.StartsWith('/api/thumbs/') -and $method -eq 'GET') {
             $tid = $pathname.Substring('/api/thumbs/'.Length) -replace '\.jpg$', ''
             $bytes = Get-ThumbJpegBytes -Ctx $Ctx -ThumbId $tid

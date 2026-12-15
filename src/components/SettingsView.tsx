@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import {
+  AppWindow,
   Download,
   HardDrive,
   HelpCircle,
   Layers,
+  Loader2,
   Power,
   Sparkles,
   Upload,
@@ -23,6 +25,26 @@ export const SettingsView: React.FC = () => {
   const addToast = useAppStore((s) => s.addToast);
 
   const [compacting, setCompacting] = useState(false);
+  const [installingShortcut, setInstallingShortcut] = useState(false);
+
+  const handleInstallShortcut = async () => {
+    setInstallingShortcut(true);
+    try {
+      const res = await api.installShortcut();
+      if (res.supported && res.ok) {
+        addToast(
+          `Created ${res.shortcuts.length} branded UCLAssets shortcut(s) on Desktop & Start Menu`,
+          'success'
+        );
+      } else {
+        addToast(res.message || 'Shortcut installer is available on Windows.', 'info');
+      }
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setInstallingShortcut(false);
+    }
+  };
 
   const handleCompact = async () => {
     setCompacting(true);
@@ -213,6 +235,33 @@ export const SettingsView: React.FC = () => {
             />
             {showTooltips ? 'Enabled' : 'Disabled'}
           </label>
+        </div>
+      </div>
+
+      {/* Desktop & Start Menu Shortcuts */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <AppWindow size={18} color="var(--accent-primary)" />
+            <div>
+              <strong>Desktop &amp; Start Menu Shortcuts</strong>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, margin: '2px 0 0' }}>
+                Creates branded <code className="mono">UCLAssets</code> shortcuts on your Desktop and
+                Start Menu (with zero admin rights and no network security popups). Safe when running
+                from a shared network drive.
+              </p>
+            </div>
+          </div>
+          <button
+            className="btn btn-primary"
+            onClick={() => void handleInstallShortcut()}
+            disabled={installingShortcut}
+            style={{ flexShrink: 0 }}
+            title="Create UCLAssets shortcuts on your Windows Desktop and Start Menu"
+          >
+            {installingShortcut ? <Loader2 size={14} className="spin" /> : <AppWindow size={14} />}
+            {installingShortcut ? 'Creating...' : 'Create Shortcuts'}
+          </button>
         </div>
       </div>
 

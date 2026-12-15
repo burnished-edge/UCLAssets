@@ -93,6 +93,7 @@ try {
     . (Join-Path $ScriptDir 'lib\CatalogStore.ps1')
     . (Join-Path $ScriptDir 'lib\AecParsers.ps1')
     . (Join-Path $ScriptDir 'lib\IndexerAndStream.ps1')
+    . (Join-Path $ScriptDir 'lib\ShortcutInstaller.ps1')
     . (Join-Path $ScriptDir 'lib\HttpServer.ps1')
 
     $scriptSig = Get-ScriptVersionStamp

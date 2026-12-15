@@ -283,4 +283,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(prefs),
     }),
+  installShortcut: () =>
+    apiRequest<{
+      ok: boolean;
+      supported: boolean;
+      shortcuts: string[];
+      targetPath?: string;
+      message?: string;
+    }>('/api/app/install-shortcut', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 };

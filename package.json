@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build && tsc -p tsconfig.server.json",
     "build:web": "vite build",
+    "package:win": "npm run build:web && node scripts/package-windows.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "vitest run",
     "start": "tsx server/index.ts"

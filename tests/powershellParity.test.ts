@@ -55,6 +55,7 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       '/api/app/quit',
       '/api/app/heartbeat',
       '/api/app/closing',
+      '/api/app/install-shortcut',
       '/api/thumbs/',
       '/api/thumbs/upload',
       '/api/thumbs/item/',
@@ -98,6 +99,11 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(aecParsers).toContain('Array]::IndexOf');
     expect(aecParsers).toContain('Buffer]::BlockCopy');
 
+    expect(fs.existsSync(path.join(ROOT, 'UCLAssets.vbs'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'UCLAssets.cmd'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'Install-UCLAssets-Shortcut.cmd'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'windows', 'Install-Shortcut.ps1'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'windows', 'lib', 'ShortcutInstaller.ps1'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'windows', 'Launch-UCLAssets.cmd'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'windows', 'web', 'index.html'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'windows', 'web', 'favicon.svg'))).toBe(true);

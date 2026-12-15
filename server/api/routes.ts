@@ -280,6 +280,16 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
         return;
       }
 
+      if (pathname === '/api/app/install-shortcut' && method === 'POST') {
+        sendJson(res, 200, {
+          ok: false,
+          supported: false,
+          shortcuts: [],
+          message: 'Desktop & Start Menu shortcut installation is available on the Windows PowerShell host.',
+        });
+        return;
+      }
+
       if (pathname.startsWith('/api/thumbs/') && method === 'GET') {
         const thumbId = pathname.slice('/api/thumbs/'.length).replace(/\.jpg$/i, '');
         const buf = ctx.store.getThumbBuffer(thumbId);
