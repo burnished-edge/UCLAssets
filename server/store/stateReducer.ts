@@ -76,11 +76,14 @@ export function applyOp(state: CatalogState, op: CatalogOp): CatalogState {
         groupIds: Array.isArray(ch.groupIds) ? ch.groupIds : [],
         tagOrder: Array.isArray(ch.tagOrder) ? ch.tagOrder : [],
         hiddenTagKeys: Array.isArray(ch.hiddenTagKeys) ? ch.hiddenTagKeys : [],
-        keyCardConfig: ch.keyCardConfig ?? {
-          enabled: false,
-          layout: 'grid',
-          keys: [],
-          valueOverrides: {},
+        keyCardConfig: {
+          enabled: Boolean(ch.keyCardConfig?.enabled),
+          layout: ch.keyCardConfig?.layout === 'banner' ? 'banner' : 'grid',
+          keys: Array.isArray(ch.keyCardConfig?.keys) ? ch.keyCardConfig.keys : [],
+          valueOverrides:
+            ch.keyCardConfig?.valueOverrides && typeof ch.keyCardConfig.valueOverrides === 'object'
+              ? ch.keyCardConfig.valueOverrides
+              : {},
         },
         createdAt: ch.createdAt || ts,
         updatedAt: ch.updatedAt || ts,

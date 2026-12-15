@@ -144,7 +144,17 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
   };
 
   // --- KEY CARDS & TAG ORDER ---
-  const kc = channel.keyCardConfig;
+  const rawKc = channel.keyCardConfig;
+  const kc = {
+    enabled: Boolean(rawKc?.enabled),
+    layout: (rawKc?.layout === 'banner' ? 'banner' : 'grid') as 'grid' | 'banner',
+    keys: Array.isArray(rawKc?.keys) ? rawKc.keys : [],
+    valueOverrides:
+      rawKc?.valueOverrides && typeof rawKc.valueOverrides === 'object'
+        ? rawKc.valueOverrides
+        : {},
+  };
+  const safeHiddenTagKeys = Array.isArray(channel.hiddenTagKeys) ? channel.hiddenTagKeys : [];
   const toggleKeyCardKey = async (key: string) => {
     const exists = kc.keys.includes(key);
     const nextKeys = exists ? kc.keys.filter((k) => k !== key) : [...kc.keys, key];
@@ -169,7 +179,7 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
   };
 
   const toggleHideTagKey = async (key: string) => {
-    const hidden = new Set(channel.hiddenTagKeys);
+    const hidden = new Set(safeHiddenTagKeys);
     if (hidden.has(key)) hidden.delete(key);
     else hidden.add(key);
     await dispatchOp('CHANNEL_UPSERT', {
@@ -186,7 +196,7 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
     if (!k) return [];
     const vals = new Set<string>();
     for (const item of channelItems) {
-      for (const v of item.tags[k] ?? []) vals.add(v);
+      for (const v of item.tags?.[k] ?? []) vals.add(v);
     }
     return Array.from(vals).sort();
   }, [overrideKey, kc.keys, channelItems]);
@@ -562,7 +572,7 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
         <div className="lens-section">
           <span className="lens-label">Tags &amp; Filters Order / Visibility</span>
           {allTagKeys.map((key, idx) => {
-            const isHidden = channel.hiddenTagKeys.includes(key);
+            const isHidden = safeHiddenTagKeys.includes(key);
             return (
               <div
                 key={key}

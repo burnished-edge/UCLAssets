@@ -24,7 +24,16 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({ channel, scope
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const status = useAppStore((s) => s.status);
 
-  const cfg = channel.keyCardConfig;
+  const rawCfg = channel.keyCardConfig as Partial<Channel['keyCardConfig']> | undefined;
+  const cfg = {
+    enabled: Boolean(rawCfg?.enabled),
+    layout: (rawCfg?.layout === 'banner' ? 'banner' : 'grid') as 'grid' | 'banner',
+    keys: Array.isArray(rawCfg?.keys) ? rawCfg.keys : [],
+    valueOverrides:
+      rawCfg?.valueOverrides && typeof rawCfg.valueOverrides === 'object'
+        ? rawCfg.valueOverrides
+        : {},
+  };
 
   // Pick next configured Key that hasn't been drilled into yet
   const usedKeys = new Set(keyCardPath.map((k) => k.key));
@@ -34,7 +43,7 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({ channel, scope
     if (!cfg.enabled || !activeKey) return [];
     const counts = new Map<string, number>();
     for (const item of scopedItems) {
-      const vals = item.tags[activeKey] ?? [];
+      const vals = item.tags?.[activeKey] ?? [];
       for (const v of vals) {
         counts.set(v, (counts.get(v) ?? 0) + 1);
       }

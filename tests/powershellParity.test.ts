@@ -130,6 +130,11 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
 
       // Disallow JavaScriptSerializer.Serialize (fails with circular PSParameterizedProperty on PS 5.1 PSObjects)
       expect(text, `${path.basename(file)}: forbidden .Serialize(`).not.toMatch(/\.Serialize\s*\(/i);
+
+      // Disallow raw .Keys/.Values on hashtables/dictionaries (keys named 'keys'/'values' shadow Hashtable.Keys in PS)
+      expect(text, `${path.basename(file)}: raw .Keys/.Values without .psbase`).not.toMatch(
+        /(?<!\.psbase)\.(?:Keys|Values)\b/
+      );
     }
   });
 
@@ -155,7 +160,9 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     const indexer = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'IndexerAndStream.ps1'), 'utf8');
     const dragTray = fs.readFileSync(path.join(ROOT, 'windows', 'DragTray.ps1'), 'utf8');
 
-    expect(extractFn(catalogStore, 'ConvertTo-MutablePsObject')).toMatch(/return\s+,\$list\b/);
+    const convertMutable = extractFn(catalogStore, 'ConvertTo-MutablePsObject');
+    expect(convertMutable).toMatch(/return\s+,\$list\b/);
+    expect(convertMutable).toContain('.psbase.Keys');
     expect(extractFn(catalogStore, 'ConvertFrom-SafeJson')).toMatch(/return\s+,\$res\b/);
 
     const ensureArrayList = extractFn(catalogStore, 'Ensure-ArrayList');
@@ -166,6 +173,7 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     const writeJson = extractFn(catalogStore, 'Write-JsonValue');
     expect(writeJson).toContain('System.Collections.IDictionary');
     expect(writeJson).toContain('PSParameterizedProperty');
+    expect(writeJson).toContain('.psbase.Keys');
     expect(extractFn(catalogStore, 'ConvertTo-SafeJson')).toContain('System.Text.StringBuilder');
 
     const personalGet = extractFn(catalogStore, 'Get-PersonalPalettesList');

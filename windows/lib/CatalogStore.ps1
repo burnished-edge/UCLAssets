@@ -20,7 +20,7 @@ function ConvertTo-MutablePsObject {
     if ($null -eq $Value) { return $null }
     if ($Value -is [System.Collections.IDictionary]) {
         $ht = @{}
-        foreach ($k in $Value.Keys) {
+        foreach ($k in $Value.psbase.Keys) {
             $ht[[string]$k] = ConvertTo-MutablePsObject $Value[$k]
         }
         return $ht
@@ -125,7 +125,7 @@ function Write-JsonValue {
     if ($Value -is [System.Collections.IDictionary]) {
         [void]$Sb.Append('{')
         $first = $true
-        foreach ($k in $Value.Keys) {
+        foreach ($k in $Value.psbase.Keys) {
             if (-not $first) { [void]$Sb.Append(',') }
             $first = $false
             Append-JsonString -Sb $Sb -Text ([string]$k)
@@ -254,7 +254,7 @@ function Normalize-TagMap {
     param($Tags)
     $out = @{}
     if (-not ($Tags -is [System.Collections.IDictionary])) { return $out }
-    foreach ($k in $Tags.Keys) {
+    foreach ($k in $Tags.psbase.Keys) {
         $cleanKey = ([string]$k).Trim()
         if ([string]::IsNullOrEmpty($cleanKey)) { continue }
         $vals = Ensure-ArrayList $Tags[$k]
@@ -276,6 +276,25 @@ function Normalize-TagMap {
     return $out
 }
 
+function Normalize-ChannelObject {
+    param($Channel, [string]$FallbackTs = '')
+    if (-not ($Channel -is [System.Collections.IDictionary])) { return }
+    $Channel['groupIds'] = Ensure-ArrayList $Channel['groupIds']
+    $Channel['tagOrder'] = Ensure-ArrayList $Channel['tagOrder']
+    $Channel['hiddenTagKeys'] = Ensure-ArrayList $Channel['hiddenTagKeys']
+    $kcc = Ensure-Hashtable $Channel['keyCardConfig']
+    $Channel['keyCardConfig'] = @{
+        enabled        = [bool]$kcc['enabled']
+        layout         = $(if ([string]$kcc['layout'] -eq 'banner') { 'banner' } else { 'grid' })
+        keys           = (Ensure-ArrayList $kcc['keys'])
+        valueOverrides = (Ensure-Hashtable $kcc['valueOverrides'])
+    }
+    if ($FallbackTs) {
+        if (-not $Channel['createdAt']) { $Channel['createdAt'] = $FallbackTs }
+        if (-not $Channel['updatedAt']) { $Channel['updatedAt'] = $FallbackTs }
+    }
+}
+
 function Invoke-ApplyCatalogOp {
     param($State, $Op)
     $type = [string]$Op['type']
@@ -286,14 +305,7 @@ function Invoke-ApplyCatalogOp {
         'CHANNEL_UPSERT' {
             $ch = Ensure-Hashtable $payload['channel']
             if (-not $ch['id']) { return }
-            if (-not $ch['groupIds']) { $ch['groupIds'] = New-Object System.Collections.ArrayList }
-            if (-not $ch['tagOrder']) { $ch['tagOrder'] = New-Object System.Collections.ArrayList }
-            if (-not $ch['hiddenTagKeys']) { $ch['hiddenTagKeys'] = New-Object System.Collections.ArrayList }
-            if (-not $ch['keyCardConfig']) {
-                $ch['keyCardConfig'] = @{ enabled = $false; layout = 'grid'; keys = (New-Object System.Collections.ArrayList); valueOverrides = @{} }
-            }
-            if (-not $ch['createdAt']) { $ch['createdAt'] = $ts }
-            if (-not $ch['updatedAt']) { $ch['updatedAt'] = $ts }
+            Normalize-ChannelObject -Channel $ch -FallbackTs $ts
             $State['channels'][[string]$ch['id']] = $ch
         }
         'CHANNEL_DELETE' {
@@ -301,20 +313,20 @@ function Invoke-ApplyCatalogOp {
             if (-not $cid -or -not $State['channels'].ContainsKey($cid)) { return }
             $State['channels'].Remove($cid)
             $deletedIds = @{}
-            foreach ($iid in @($State['items'].Keys)) {
+            foreach ($iid in @($State['items'].psbase.Keys)) {
                 if ([string]$State['items'][$iid]['channelId'] -eq $cid) {
                     $deletedIds[$iid] = $true
                     $State['items'].Remove($iid)
                     $State['comments'].Remove($iid)
                 }
             }
-            foreach ($lid in @($State['relatedLinks'].Keys)) {
+            foreach ($lid in @($State['relatedLinks'].psbase.Keys)) {
                 $lnk = $State['relatedLinks'][$lid]
                 if ($deletedIds.ContainsKey([string]$lnk['sourceItemId']) -or $deletedIds.ContainsKey([string]$lnk['targetItemId'])) {
                     $State['relatedLinks'].Remove($lid)
                 }
             }
-            foreach ($palId in @($State['palettes'].Keys)) {
+            foreach ($palId in @($State['palettes'].psbase.Keys)) {
                 $pal = $State['palettes'][$palId]
                 $kept = New-Object System.Collections.ArrayList
                 foreach ($x in (Ensure-ArrayList $pal['itemIds'])) {
@@ -322,7 +334,7 @@ function Invoke-ApplyCatalogOp {
                 }
                 $pal['itemIds'] = $kept
             }
-            foreach ($rid in @($State['streamRules'].Keys)) {
+            foreach ($rid in @($State['streamRules'].psbase.Keys)) {
                 if ([string]$State['streamRules'][$rid]['channelId'] -eq $cid) {
                     $State['streamRules'].Remove($rid)
                 }
@@ -338,7 +350,7 @@ function Invoke-ApplyCatalogOp {
             $gid = [string]$payload['groupId']
             if (-not $gid) { return }
             $State['channelGroups'].Remove($gid)
-            foreach ($cid in @($State['channels'].Keys)) {
+            foreach ($cid in @($State['channels'].psbase.Keys)) {
                 $ch = $State['channels'][$cid]
                 $next = New-Object System.Collections.ArrayList
                 foreach ($g in (Ensure-ArrayList $ch['groupIds'])) {
@@ -368,13 +380,13 @@ function Invoke-ApplyCatalogOp {
                 $State['items'].Remove($sid)
                 $State['comments'].Remove($sid)
             }
-            foreach ($lid in @($State['relatedLinks'].Keys)) {
+            foreach ($lid in @($State['relatedLinks'].psbase.Keys)) {
                 $lnk = $State['relatedLinks'][$lid]
                 if ($removeMap.ContainsKey([string]$lnk['sourceItemId']) -or $removeMap.ContainsKey([string]$lnk['targetItemId'])) {
                     $State['relatedLinks'].Remove($lid)
                 }
             }
-            foreach ($palId in @($State['palettes'].Keys)) {
+            foreach ($palId in @($State['palettes'].psbase.Keys)) {
                 $pal = $State['palettes'][$palId]
                 $kept = New-Object System.Collections.ArrayList
                 foreach ($x in (Ensure-ArrayList $pal['itemIds'])) {
@@ -388,13 +400,13 @@ function Invoke-ApplyCatalogOp {
             if (-not $State['items'].ContainsKey($iid)) { return }
             $existing = $State['items'][$iid]
             $patch = Ensure-Hashtable $payload['patch']
-            foreach ($pk in $patch.Keys) {
+            foreach ($pk in $patch.psbase.Keys) {
                 if ($pk -eq 'id') { continue }
                 elseif ($pk -eq 'tags') { $existing['tags'] = Normalize-TagMap $patch['tags'] }
                 elseif ($pk -eq 'metadata') {
                     $meta = Ensure-Hashtable $existing['metadata']
                     $pm = Ensure-Hashtable $patch['metadata']
-                    foreach ($mk in $pm.Keys) { $meta[$mk] = $pm[$mk] }
+                    foreach ($mk in $pm.psbase.Keys) { $meta[$mk] = $pm[$mk] }
                     $existing['metadata'] = $meta
                 }
                 else { $existing[$pk] = $patch[$pk] }
@@ -841,7 +853,7 @@ function Sync-CatalogStore {
         # Deep clone snapshot via JSON roundtrip so SnapshotState stays untouched
         $Ctx.State = ConvertFrom-SafeJson (ConvertTo-SafeJson $Ctx.SnapshotState)
         $Ctx.AppliedOpIds = @{}
-        foreach ($k in $Ctx.SnapshotAppliedOpIds.Keys) { $Ctx.AppliedOpIds[$k] = $true }
+        foreach ($k in $Ctx.SnapshotAppliedOpIds.psbase.Keys) { $Ctx.AppliedOpIds[$k] = $true }
         $Ctx.ProcessedFiles = @{}
         $Ctx.LastFilenameApplied = ''
         $Ctx.LastSnapshotSig = $sig
@@ -873,7 +885,7 @@ function Sync-CatalogStore {
     if ($needsReplay) {
         $Ctx.State = ConvertFrom-SafeJson (ConvertTo-SafeJson $Ctx.SnapshotState)
         $Ctx.AppliedOpIds = @{}
-        foreach ($k in $Ctx.SnapshotAppliedOpIds.Keys) { $Ctx.AppliedOpIds[$k] = $true }
+        foreach ($k in $Ctx.SnapshotAppliedOpIds.psbase.Keys) { $Ctx.AppliedOpIds[$k] = $true }
         $Ctx.ProcessedFiles = @{}
         $Ctx.LastFilenameApplied = ''
         foreach ($f in $opFiles) {
@@ -883,6 +895,12 @@ function Sync-CatalogStore {
     } elseif ($unseen.Count -gt 0) {
         foreach ($f in $unseen) {
             if (Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f) { $changed = $true }
+        }
+    }
+
+    if ($changed -and ($Ctx.State['channels'] -is [System.Collections.IDictionary])) {
+        foreach ($chObj in $Ctx.State['channels'].psbase.Values) {
+            Normalize-ChannelObject -Channel $chObj
         }
     }
 
@@ -975,7 +993,7 @@ function Invoke-CompactCatalog {
         $opsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'ops')
 
         $appliedList = New-Object System.Collections.ArrayList
-        foreach ($id in $Ctx.AppliedOpIds.Keys) { [void]$appliedList.Add($id) }
+        foreach ($id in $Ctx.AppliedOpIds.psbase.Keys) { [void]$appliedList.Add($id) }
 
         $snap = @{
             schemaVersion = 1

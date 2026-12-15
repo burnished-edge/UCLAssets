@@ -116,12 +116,56 @@ interface AppStoreState {
 
 let syncStarted = false;
 
+function normalizeCatalogState(raw: CatalogState): CatalogState {
+  const channels: Record<string, Channel> = {};
+  for (const [id, ch] of Object.entries(raw?.channels ?? {})) {
+    if (!ch) continue;
+    const rawKcc = ch.keyCardConfig as Partial<Channel['keyCardConfig']> | undefined;
+    channels[id] = {
+      ...ch,
+      groupIds: Array.isArray(ch.groupIds) ? ch.groupIds : [],
+      tagOrder: Array.isArray(ch.tagOrder) ? ch.tagOrder : [],
+      hiddenTagKeys: Array.isArray(ch.hiddenTagKeys) ? ch.hiddenTagKeys : [],
+      keyCardConfig: {
+        enabled: Boolean(rawKcc?.enabled),
+        layout: rawKcc?.layout === 'banner' ? 'banner' : 'grid',
+        keys: Array.isArray(rawKcc?.keys) ? rawKcc.keys : [],
+        valueOverrides:
+          rawKcc?.valueOverrides && typeof rawKcc.valueOverrides === 'object'
+            ? rawKcc.valueOverrides
+            : {},
+      },
+    };
+  }
+  const items: Record<string, ContentItem> = {};
+  for (const [id, item] of Object.entries(raw?.items ?? {})) {
+    if (!item) continue;
+    items[id] = {
+      ...item,
+      tags: item.tags && typeof item.tags === 'object' ? item.tags : {},
+      metadata: item.metadata && typeof item.metadata === 'object' ? item.metadata : {},
+    };
+  }
+  return {
+    ...raw,
+    channels,
+    channelGroups: raw?.channelGroups ?? {},
+    items,
+    comments: raw?.comments ?? {},
+    palettes: raw?.palettes ?? {},
+    relatedCategories: Array.isArray(raw?.relatedCategories) ? raw.relatedCategories : [],
+    relatedLinks: raw?.relatedLinks ?? {},
+    streamRules: raw?.streamRules ?? {},
+  };
+}
+
 export const useAppStore = create<AppStoreState>((set, get) => {
   const applyCatalogSnapshot = (
-    catalog: CatalogState,
+    rawCatalog: CatalogState,
     status: CatalogStatus,
     personalPalettes?: Palette[]
   ) => {
+    const catalog = normalizeCatalogState(rawCatalog);
     searchEngine.rebuild(catalog);
     set((prev) => ({
       catalog,

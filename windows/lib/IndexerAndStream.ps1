@@ -160,7 +160,7 @@ function Invoke-IndexPathsIntoChannel {
     $staticTags = Ensure-Hashtable $Options['staticTags']
 
     $existingByPath = @{}
-    foreach ($item in $Ctx.State['items'].Values) {
+    foreach ($item in $Ctx.State['items'].psbase.Values) {
         if ([string]$item['channelId'] -eq $channelId -and [string]$item['itemType'] -eq 'file') {
             $existingByPath[(Normalize-ComparePath ([string]$item['filePath']))] = $item
         }
@@ -221,7 +221,7 @@ function Invoke-IndexPathsIntoChannel {
         $merged = @{}
         foreach ($srcMap in @($(if ($existing) { $existing['tags'] } else { $null }), $folderTags, $extInfo.autoTags, $staticTags)) {
             if ($srcMap -is [System.Collections.IDictionary]) {
-                foreach ($k in $srcMap.Keys) {
+                foreach ($k in $srcMap.psbase.Keys) {
                     if (-not $merged.ContainsKey($k)) { $merged[$k] = New-Object System.Collections.ArrayList }
                     foreach ($v in (Ensure-ArrayList $srcMap[$k])) { [void]$merged[$k].Add($v) }
                 }
@@ -302,7 +302,7 @@ function Invoke-VerifyAllPaths {
     $updates = New-Object System.Collections.ArrayList
     $checked = 0; $broken = 0; $repaired = 0
 
-    foreach ($item in $Ctx.State['items'].Values) {
+    foreach ($item in $Ctx.State['items'].psbase.Values) {
         if ([string]$item['itemType'] -ne 'file') { continue }
         if ($ChannelId -and [string]$item['channelId'] -ne $ChannelId) { continue }
         $checked++
@@ -335,7 +335,7 @@ function Get-PathReplacePreview {
     $chFilter = [string]$Params['channelId']
     $onlyBroken = [bool]$Params['onlyBroken']
 
-    foreach ($item in $Ctx.State['items'].Values) {
+    foreach ($item in $Ctx.State['items'].psbase.Values) {
         if ([string]$item['itemType'] -ne 'file') { continue }
         if ($chFilter -and [string]$item['channelId'] -ne $chFilter) { continue }
         if ($onlyBroken -and [string]$item['status'] -ne 'broken_path') { continue }
@@ -396,7 +396,7 @@ function Invoke-SyncStreamRule {
     $rootNorm = Normalize-ComparePath ([System.IO.Path]::GetFullPath($rootPath))
     $brokenUpdates = New-Object System.Collections.ArrayList
     $brokenCount = 0
-    foreach ($item in $Ctx.State['items'].Values) {
+    foreach ($item in $Ctx.State['items'].psbase.Values) {
         if ([string]$item['channelId'] -ne [string]$rule['channelId'] -or [string]$item['itemType'] -ne 'file') { continue }
         $itemNorm = Normalize-ComparePath ([string]$item['filePath'])
         if (-not $itemNorm.StartsWith($rootNorm)) { continue }

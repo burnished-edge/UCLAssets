@@ -227,7 +227,7 @@ try {
             if ($ctx.Connected -and -not $ctx.ReadOnly) {
                 try {
                     Sync-CatalogStore -Ctx $ctx | Out-Null
-                    foreach ($rid in @($ctx.State['streamRules'].Keys)) {
+                    foreach ($rid in @($ctx.State['streamRules'].psbase.Keys)) {
                         $rule = $ctx.State['streamRules'][$rid]
                         if ($rule['enabled'] -and $rule['rootPath'] -and [System.IO.Directory]::Exists([string]$rule['rootPath'])) {
                             Invoke-SyncStreamRule -Ctx $ctx -RuleId ([string]$rid) | Out-Null

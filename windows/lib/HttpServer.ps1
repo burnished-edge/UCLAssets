@@ -319,7 +319,7 @@ function Invoke-HandleHttpClient {
             $fp = [string]$req.Query['path']
             $norm = Normalize-ComparePath $fp
             $allowed = $false
-            foreach ($it in $Ctx.State['items'].Values) {
+            foreach ($it in $Ctx.State['items'].psbase.Values) {
                 $sidePdf = if ($it['metadata'] -is [System.Collections.IDictionary]) { [string]$it['metadata']['sidecarPdfPath'] } else { '' }
                 if ((Normalize-ComparePath ([string]$it['filePath'])) -eq $norm -or (Normalize-ComparePath $sidePdf) -eq $norm) {
                     $allowed = $true; break
