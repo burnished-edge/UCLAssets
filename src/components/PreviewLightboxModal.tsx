@@ -76,13 +76,14 @@ export const PreviewLightboxModal: React.FC<PreviewLightboxModalProps> = ({ item
     ? withTokenQuery(`/api/files/raw?path=${encodeURIComponent(pdfPath)}`)
     : null;
 
-  // Reset zoom/pan/fallback when switching items
+  // Reset zoom/pan/fallback ONLY when switching to a different item
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setUseThumbFallback(false);
-    setViewMode(!primaryImageUrl && pdfUrl ? 'pdf' : 'image');
-  }, [item.id, primaryImageUrl, pdfUrl]);
+    setViewMode(!fullImagePath && !thumbUrl && Boolean(pdfUrl) ? 'pdf' : 'image');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.id]);
 
   const goPrev = () => {
     if (hasPrev) selectItem(channelSiblings[currentIndex - 1].id);

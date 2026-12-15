@@ -356,7 +356,8 @@ function Invoke-HandleHttpClient {
             $allowed = $false
             foreach ($it in $Ctx.State['items'].psbase.Values) {
                 $sidePdf = if ($it['metadata'] -is [System.Collections.IDictionary]) { [string]$it['metadata']['sidecarPdfPath'] } else { '' }
-                if ((Normalize-ComparePath ([string]$it['filePath'])) -eq $norm -or (Normalize-ComparePath $sidePdf) -eq $norm) {
+                $sideImg = if ($it['metadata'] -is [System.Collections.IDictionary]) { [string]$it['metadata']['sidecarPath'] } else { '' }
+                if ((Normalize-ComparePath ([string]$it['filePath'])) -eq $norm -or (Normalize-ComparePath $sidePdf) -eq $norm -or (Normalize-ComparePath $sideImg) -eq $norm) {
                     $allowed = $true; break
                 }
             }
