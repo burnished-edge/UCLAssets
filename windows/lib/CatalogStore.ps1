@@ -40,13 +40,137 @@ function ConvertFrom-SafeJson {
     if ([string]::IsNullOrWhiteSpace($JsonText)) { return @{} }
     $ser = New-JsonSerializer
     $raw = $ser.DeserializeObject($JsonText)
-    return ConvertTo-MutablePsObject $raw
+    $res = ConvertTo-MutablePsObject $raw
+    if ($res -is [System.Collections.IEnumerable] -and -not ($res -is [string]) -and -not ($res -is [System.Collections.IDictionary])) {
+        return ,$res
+    }
+    return $res
+}
+
+$script:JsonSpecialChars = [char[]]@([char]34, [char]92, [char]8, [char]12, [char]10, [char]13, [char]9)
+$script:JsonCtrlRegex = New-Object System.Text.RegularExpressions.Regex('[\x00-\x1F]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+
+function Append-JsonString {
+    param(
+        [System.Text.StringBuilder]$Sb,
+        [string]$Text
+    )
+    [void]$Sb.Append('"')
+    if (-not [string]::IsNullOrEmpty($Text)) {
+        if ($Text.IndexOfAny($script:JsonSpecialChars) -lt 0 -and -not $script:JsonCtrlRegex.IsMatch($Text)) {
+            [void]$Sb.Append($Text)
+        } else {
+            $escaped = $Text.Replace('\', '\\').Replace('"', '\"').Replace("`b", '\b').Replace("`f", '\f').Replace("`n", '\n').Replace("`r", '\r').Replace("`t", '\t')
+            if ($script:JsonCtrlRegex.IsMatch($escaped)) {
+                foreach ($ch in $escaped.ToCharArray()) {
+                    $code = [int][char]$ch
+                    if ($code -lt 32) {
+                        [void]$Sb.Append('\u')
+                        [void]$Sb.Append($code.ToString('x4'))
+                    } else {
+                        [void]$Sb.Append($ch)
+                    }
+                }
+            } else {
+                [void]$Sb.Append($escaped)
+            }
+        }
+    }
+    [void]$Sb.Append('"')
+}
+
+function Write-JsonValue {
+    param(
+        [System.Text.StringBuilder]$Sb,
+        $Value,
+        [int]$Depth = 0
+    )
+    if ($null -eq $Value -or $Value -is [System.DBNull] -or $Depth -gt 64) {
+        [void]$Sb.Append('null')
+        return
+    }
+    if ($Value -is [string]) {
+        Append-JsonString -Sb $Sb -Text $Value
+        return
+    }
+    if ($Value -is [char]) {
+        Append-JsonString -Sb $Sb -Text ([string]$Value)
+        return
+    }
+    if ($Value -is [bool]) {
+        if ($Value) { [void]$Sb.Append('true') } else { [void]$Sb.Append('false') }
+        return
+    }
+    if ($Value -is [DateTime]) {
+        Append-JsonString -Sb $Sb -Text ($Value.ToUniversalTime().ToString('o', [System.Globalization.CultureInfo]::InvariantCulture))
+        return
+    }
+    if ($Value -is [Enum]) {
+        Append-JsonString -Sb $Sb -Text ([string]$Value)
+        return
+    }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [decimal] -or $Value -is [byte] -or $Value -is [sbyte] -or $Value -is [int16] -or $Value -is [uint16] -or $Value -is [uint32] -or $Value -is [uint64]) {
+        [void]$Sb.Append($Value.ToString([System.Globalization.CultureInfo]::InvariantCulture))
+        return
+    }
+    if ($Value -is [double] -or $Value -is [float]) {
+        $dbl = [double]$Value
+        if ([double]::IsNaN($dbl) -or [double]::IsInfinity($dbl)) {
+            [void]$Sb.Append('null')
+        } else {
+            [void]$Sb.Append($dbl.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture))
+        }
+        return
+    }
+    if ($Value -is [System.Collections.IDictionary]) {
+        [void]$Sb.Append('{')
+        $first = $true
+        foreach ($k in $Value.Keys) {
+            if (-not $first) { [void]$Sb.Append(',') }
+            $first = $false
+            Append-JsonString -Sb $Sb -Text ([string]$k)
+            [void]$Sb.Append(':')
+            Write-JsonValue -Sb $Sb -Value $Value[$k] -Depth ($Depth + 1)
+        }
+        [void]$Sb.Append('}')
+        return
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        [void]$Sb.Append('[')
+        $first = $true
+        foreach ($item in $Value) {
+            if (-not $first) { [void]$Sb.Append(',') }
+            $first = $false
+            Write-JsonValue -Sb $Sb -Value $item -Depth ($Depth + 1)
+        }
+        [void]$Sb.Append(']')
+        return
+    }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        [void]$Sb.Append('{')
+        $first = $true
+        foreach ($prop in $Value.PSObject.Properties) {
+            if ($prop -is [System.Management.Automation.PSParameterizedProperty]) { continue }
+            if (-not $prop.IsGettable) { continue }
+            if (-not $first) { [void]$Sb.Append(',') }
+            $first = $false
+            Append-JsonString -Sb $Sb -Text ([string]$prop.Name)
+            [void]$Sb.Append(':')
+            $pv = $null
+            try { $pv = $prop.Value } catch {}
+            Write-JsonValue -Sb $Sb -Value $pv -Depth ($Depth + 1)
+        }
+        [void]$Sb.Append('}')
+        return
+    }
+    Append-JsonString -Sb $Sb -Text ([string]$Value)
 }
 
 function ConvertTo-SafeJson {
     param($Value)
-    $ser = New-JsonSerializer
-    return $ser.Serialize($Value)
+    $sb = New-Object System.Text.StringBuilder
+    Write-JsonValue -Sb $sb -Value $Value -Depth 0
+    return $sb.ToString()
 }
 
 function Read-Utf8Text {
@@ -118,7 +242,7 @@ function Ensure-ArrayList {
     param($Obj)
     $list = New-Object System.Collections.ArrayList
     if ($null -eq $Obj) { return ,$list }
-    if ($Obj -is [System.Collections.IEnumerable] -and -not ($Obj -is [string])) {
+    if ($Obj -is [System.Collections.IEnumerable] -and -not ($Obj -is [string]) -and -not ($Obj -is [System.Collections.IDictionary])) {
         foreach ($x in $Obj) { [void]$list.Add($x) }
     } else {
         [void]$list.Add($Obj)
@@ -521,10 +645,11 @@ function New-CatalogStoreContext {
 
 function Test-CatalogPathInfo {
     param([string]$RawPath)
-    if ([string]::IsNullOrWhiteSpace($RawPath)) {
+    $cleanPath = if ($null -eq $RawPath) { '' } else { $RawPath.Trim().Trim('"') }
+    if ([string]::IsNullOrWhiteSpace($cleanPath)) {
         return @{ valid = $false; exists = $false; initialized = $false; writable = $false; error = 'Path is empty.' }
     }
-    $target = [System.IO.Path]::GetFullPath($RawPath.Trim())
+    $target = [System.IO.Path]::GetFullPath($cleanPath)
     $exists = [System.IO.Directory]::Exists($target)
     if (-not $exists) {
         $parent = [System.IO.Path]::GetDirectoryName($target)
@@ -567,7 +692,9 @@ function Connect-CatalogStore {
         [bool]$CreateIfMissing = $true,
         [string]$CatalogName = 'UCLAssets Shared Catalog'
     )
-    $resolved = [System.IO.Path]::GetFullPath($TargetPath.Trim())
+    $cleanTarget = if ($null -eq $TargetPath) { '' } else { $TargetPath.Trim().Trim('"') }
+    if ([string]::IsNullOrWhiteSpace($cleanTarget)) { throw 'Catalog folder path is empty.' }
+    $resolved = [System.IO.Path]::GetFullPath($cleanTarget)
     $metaFile = [System.IO.Path]::Combine($resolved, 'catalog.meta.json')
     $opsDir = [System.IO.Path]::Combine($resolved, 'ops')
     $thumbsDir = [System.IO.Path]::Combine($resolved, 'thumbs')
@@ -723,7 +850,9 @@ function Sync-CatalogStore {
 
     $opFiles = New-Object System.Collections.ArrayList
     if ([System.IO.Directory]::Exists($opsDir)) {
-        foreach ($f in ([System.IO.Directory]::GetFiles($opsDir, '*.json') | Sort-Object)) {
+        $rawOpFiles = [System.IO.Directory]::GetFiles($opsDir, '*.json')
+        if ($rawOpFiles.Length -gt 1) { [Array]::Sort($rawOpFiles, [System.StringComparer]::Ordinal) }
+        foreach ($f in $rawOpFiles) {
             $name = [System.IO.Path]::GetFileName($f)
             if (-not $name.StartsWith('.tmp_')) { [void]$opFiles.Add($name) }
         }
@@ -835,6 +964,8 @@ function Invoke-CompactCatalog {
             } else {
                 return @{ compacted = $false; compactedOps = 0; remainingOps = $Ctx.OpCount; reason = 'locked' }
             }
+        } else {
+            return @{ compacted = $false; compactedOps = 0; remainingOps = $Ctx.OpCount; reason = 'lock_failed' }
         }
     }
 

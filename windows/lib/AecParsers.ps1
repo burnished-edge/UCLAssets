@@ -117,8 +117,8 @@ function Read-CfbfNamedStreams {
             $arr = $ms.ToArray()
             $ms.Dispose()
             if ($arr.Length -gt $maxBytes) {
-                $out = New-Object byte[] $maxBytes
-                [Array]::Copy($arr, $out, $maxBytes)
+                $out = New-Object byte[] ([int]$maxBytes)
+                [Array]::Copy($arr, $out, [int]$maxBytes)
                 return ,$out
             }
             return ,$arr
@@ -168,7 +168,7 @@ function Read-CfbfNamedStreams {
                     $startOff = [int]$msec * 64
                     if ($startOff -ge $miniStream.Length) { break }
                     $slice = [Math]::Min(64, [Math]::Min($rem, $miniStream.Length - $startOff))
-                    $msOut.Write($miniStream, $startOff, $slice)
+                    $msOut.Write($miniStream, $startOff, [int]$slice)
                     $rem -= $slice
                     $msec = if ($msec -lt $miniFat.Count) { $miniFat[[int]$msec] } else { $script:CfbfEndOfChain }
                 }
@@ -320,14 +320,14 @@ function Parse-DwgMetadataAndPreview {
             $cur += 9
             if ($size -eq 0 -or $size -gt 10485760 -or ($start + $size) -gt $fs.Length) { continue }
             if ($code -eq 6) {
-                $preview = New-Object byte[] $size
+                $preview = New-Object byte[] ([int]$size)
                 [void]$fs.Seek($start, [System.IO.SeekOrigin]::Begin)
-                [void]$fs.Read($preview, 0, $size)
+                [void]$fs.Read($preview, 0, [int]$size)
                 return @{ metadata = $meta; preview = $preview }
             } elseif ($code -eq 2 -and $null -eq $bmpDib) {
-                $dib = New-Object byte[] $size
+                $dib = New-Object byte[] ([int]$size)
                 [void]$fs.Seek($start, [System.IO.SeekOrigin]::Begin)
-                [void]$fs.Read($dib, 0, $size)
+                [void]$fs.Read($dib, 0, [int]$size)
                 if ($dib.Length -ge 40) {
                     $biSize = [BitConverter]::ToUInt32($dib, 0)
                     $biBitCount = [BitConverter]::ToUInt16($dib, 14)

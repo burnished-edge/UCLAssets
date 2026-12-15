@@ -64,7 +64,7 @@ function Invoke-IndexPathsIntoChannel {
     $sidecarImgExts = @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp')
 
     foreach ($rawP in (Ensure-ArrayList $Options['paths'])) {
-        $trimmed = ([string]$rawP).Trim()
+        $trimmed = ([string]$rawP).Trim().Trim('"')
         if (-not $trimmed) { continue }
         $resolved = [System.IO.Path]::GetFullPath($trimmed)
         if ([System.IO.File]::Exists($resolved)) {
@@ -353,6 +353,7 @@ function Get-UrlMetadataInfo {
         $uri = New-Object System.Uri($norm)
         $title = $uri.Host
         $faviconUrl = "$($uri.Scheme)://$($uri.Authority)/favicon.ico"
+        try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12 } catch {}
         $wc = New-Object System.Net.WebClient
         $wc.Headers.Add('User-Agent', 'UCLAssets/1.0')
         $html = $wc.DownloadString($uri)

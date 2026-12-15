@@ -60,26 +60,40 @@ function Read-HttpRequest {
     $chunk = New-Object byte[] 8192
     $headerEnd = -1
 
-    while ($headerEnd -lt 0) {
-        $n = $Stream.Read($chunk, 0, $chunk.Length)
-        if ($n -le 0) { break }
-        $buf.Write($chunk, 0, $n)
-        $arr = $buf.ToArray()
-        for ($i = 0; $i -le $arr.Length - 4; $i++) {
-            if ($arr[$i] -eq 13 -and $arr[$i+1] -eq 10 -and $arr[$i+2] -eq 13 -and $arr[$i+3] -eq 10) {
-                $headerEnd = $i
-                break
+    try {
+        while ($headerEnd -lt 0) {
+            $n = $Stream.Read($chunk, 0, $chunk.Length)
+            if ($n -le 0) { break }
+            $buf.Write($chunk, 0, $n)
+            $arr = $buf.ToArray()
+            for ($i = 0; $i -le $arr.Length - 4; $i++) {
+                if ($arr[$i] -eq 13 -and $arr[$i+1] -eq 10 -and $arr[$i+2] -eq 13 -and $arr[$i+3] -eq 10) {
+                    $headerEnd = $i
+                    break
+                }
+            }
+            if ($buf.Length -gt 65536 -and $headerEnd -lt 0) {
+                $buf.Dispose()
+                return $null
             }
         }
-        if ($buf.Length -gt 65536 -and $headerEnd -lt 0) { return $null }
+    } catch [System.IO.IOException] {
+        $buf.Dispose()
+        return $null
     }
-    if ($headerEnd -lt 0) { return $null }
+    if ($headerEnd -lt 0) {
+        $buf.Dispose()
+        return $null
+    }
 
     $allBytes = $buf.ToArray()
     $hdrText = [System.Text.Encoding]::ASCII.GetString($allBytes, 0, $headerEnd)
     $lines = $hdrText -split "`r`n"
     $parts = $lines[0] -split ' '
-    if ($parts.Count -lt 2) { return $null }
+    if ($parts.Count -lt 2) {
+        $buf.Dispose()
+        return $null
+    }
 
     $method = $parts[0].ToUpperInvariant()
     $rawTarget = $parts[1]
@@ -98,6 +112,9 @@ function Read-HttpRequest {
     $initialBody = $allBytes.Length - $bodyStart
     if ($initialBody -gt 0) { $bodyStream.Write($allBytes, $bodyStart, $initialBody) }
 
+    if ($contentLen -gt 0) {
+        try { $Stream.ReadTimeout = 15000 } catch {}
+    }
     while ($bodyStream.Length -lt $contentLen) {
         $need = [Math]::Min(65536, $contentLen - [int]$bodyStream.Length)
         $bchunk = New-Object byte[] $need
@@ -136,7 +153,7 @@ function Invoke-HandleHttpClient {
         [int]$Port,
         [scriptblock]$OnOpenDragTray
     )
-    $Client.ReceiveTimeout = 10000
+    $Client.ReceiveTimeout = 2000
     $Client.SendTimeout = 15000
     $stream = $Client.GetStream()
     try {
@@ -146,10 +163,11 @@ function Invoke-HandleHttpClient {
         $method = $req.Method
 
         if (-not $pathname.StartsWith('/api/')) {
-            $rel = if ($pathname -eq '/') { 'index.html' } else { $pathname.TrimStart('/').Replace('/', '\') }
+            $decodedPath = [System.Uri]::UnescapeDataString($pathname)
+            $rel = if ($decodedPath -eq '/') { 'index.html' } else { $decodedPath.TrimStart('/').Replace('/', '\') }
             $full = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($WebDir, $rel))
             $webRootFull = [System.IO.Path]::GetFullPath($WebDir)
-            if (-not $full.StartsWith($webRootFull)) {
+            if (-not $full.StartsWith($webRootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
                 Send-HttpResponse $stream 403 'Forbidden' 'text/plain' ($script:Utf8NoBom.GetBytes('Forbidden'))
                 return
             }
@@ -265,10 +283,12 @@ function Invoke-HandleHttpClient {
             } elseif ($tt -eq 'keycard' -and $targetId -and $Ctx.State['channels'].ContainsKey($targetId)) {
                 $ch = $Ctx.State['channels'][$targetId]
                 $k = [string]$bodyObj['key']; $v = [string]$bodyObj['value']
-                $vo = Ensure-Hashtable $ch['keyCardConfig']['valueOverrides']
+                $kcc = Ensure-Hashtable $ch['keyCardConfig']
+                $vo = Ensure-Hashtable $kcc['valueOverrides']
                 $km = Ensure-Hashtable $vo[$k]
                 $ov = Ensure-Hashtable $km[$v]
-                $ov['thumbId'] = $tid; $km[$v] = $ov; $vo[$k] = $km; $ch['keyCardConfig']['valueOverrides'] = $vo
+                $ov['thumbId'] = $tid; $km[$v] = $ov; $vo[$k] = $km; $kcc['valueOverrides'] = $vo
+                $ch['keyCardConfig'] = $kcc
                 Add-CatalogOp -Ctx $Ctx -Type 'CHANNEL_UPSERT' -Payload @{ channel = $ch } | Out-Null
             }
             Send-HttpJson $stream 200 @{ thumbnailId = $tid; status = (Get-CatalogStatus $Ctx) }
@@ -291,7 +311,8 @@ function Invoke-HandleHttpClient {
             $norm = Normalize-ComparePath $fp
             $allowed = $false
             foreach ($it in $Ctx.State['items'].Values) {
-                if ((Normalize-ComparePath ([string]$it['filePath'])) -eq $norm -or (Normalize-ComparePath ([string]$it['metadata']['sidecarPdfPath'])) -eq $norm) {
+                $sidePdf = if ($it['metadata'] -is [System.Collections.IDictionary]) { [string]$it['metadata']['sidecarPdfPath'] } else { '' }
+                if ((Normalize-ComparePath ([string]$it['filePath'])) -eq $norm -or (Normalize-ComparePath $sidePdf) -eq $norm) {
                     $allowed = $true; break
                 }
             }

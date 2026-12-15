@@ -8,29 +8,15 @@ param(
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
-Add-Type -AssemblyName System.Web.Extensions
+
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+. (Join-Path $scriptDir 'lib\CatalogStore.ps1')
 
 $script:ApiBase = "http://127.0.0.1:$Port"
 $script:Bearer = $Token
 $script:LastSig = ''
 $script:DragStart = $null
 $script:DragPendingItem = $null
-
-function ConvertTo-MutableTrayObj {
-    param($Value)
-    if ($null -eq $Value) { return $null }
-    if ($Value -is [System.Collections.IDictionary]) {
-        $ht = @{}
-        foreach ($k in $Value.Keys) { $ht[[string]$k] = ConvertTo-MutableTrayObj $Value[$k] }
-        return $ht
-    }
-    if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
-        $list = New-Object System.Collections.ArrayList
-        foreach ($item in $Value) { [void]$list.Add((ConvertTo-MutableTrayObj $item)) }
-        return ,$list
-    }
-    return $Value
-}
 
 function Invoke-TrayApiGet {
     param([string]$Path)
@@ -39,9 +25,7 @@ function Invoke-TrayApiGet {
     $wc.Headers.Add('Authorization', "Bearer $script:Bearer")
     try {
         $json = $wc.DownloadString("$script:ApiBase$Path")
-        $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
-        $ser.MaxJsonLength = [int]::MaxValue
-        return ConvertTo-MutableTrayObj ($ser.DeserializeObject($json))
+        return ConvertFrom-SafeJson $json
     } finally { $wc.Dispose() }
 }
 
@@ -52,8 +36,7 @@ function Invoke-TrayApiPost {
     $wc.Headers.Add('Authorization', "Bearer $script:Bearer")
     $wc.Headers.Add('Content-Type', 'application/json')
     try {
-        $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
-        $json = $ser.Serialize($Body)
+        $json = ConvertTo-SafeJson $Body
         [void]$wc.UploadString("$script:ApiBase$Path", 'POST', $json)
     } finally { $wc.Dispose() }
 }
@@ -162,7 +145,10 @@ $itemList.Add_PreviewMouseMove({
         $fp = [string]$script:DragPendingItem['filePath']
         $script:DragPendingItem = $null
         if ([System.IO.File]::Exists($fp)) {
-            $do = New-Object System.Windows.DataObject([System.Windows.DataFormats]::FileDrop, [string[]]@($fp))
+            $sc = New-Object System.Collections.Specialized.StringCollection
+            [void]$sc.Add($fp)
+            $do = New-Object System.Windows.DataObject
+            $do.SetFileDropList($sc)
             [void][System.Windows.DragDrop]::DoDragDrop($itemList, $do, [System.Windows.DragDropEffects]::Copy)
         }
     }
@@ -179,14 +165,15 @@ $btnDragAll.Add_PreviewMouseMove({
     $pos = $e.GetPosition($null)
     $diff = $script:DragStart - $pos
     if ([Math]::Abs($diff.X) -gt 4 -or [Math]::Abs($diff.Y) -gt 4) {
-        $paths = New-Object System.Collections.Generic.List[string]
+        $sc = New-Object System.Collections.Specialized.StringCollection
         foreach ($li in $itemList.Items) {
             $fp = [string]$li.Tag['filePath']
-            if ([System.IO.File]::Exists($fp)) { $paths.Add($fp) }
+            if ([System.IO.File]::Exists($fp)) { [void]$sc.Add($fp) }
         }
         $script:DragStart = $null
-        if ($paths.Count -gt 0) {
-            $do = New-Object System.Windows.DataObject([System.Windows.DataFormats]::FileDrop, $paths.ToArray())
+        if ($sc.Count -gt 0) {
+            $do = New-Object System.Windows.DataObject
+            $do.SetFileDropList($sc)
             [void][System.Windows.DragDrop]::DoDragDrop($btnDragAll, $do, [System.Windows.DragDropEffects]::Copy)
         }
     }

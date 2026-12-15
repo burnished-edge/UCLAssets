@@ -113,10 +113,13 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
 
       // Enforce pure ASCII in .ps1 files (BOM-less UTF-8 can be read as Windows-1252 by PS 5.1)
       expect(text, `${path.basename(file)}: non-ASCII character`).not.toMatch(/[^\x00-\x7F]/);
+
+      // Disallow JavaScriptSerializer.Serialize (fails with circular PSParameterizedProperty on PS 5.1 PSObjects)
+      expect(text, `${path.basename(file)}: forbidden .Serialize(`).not.toMatch(/\.Serialize\s*\(/i);
     }
   });
 
-  it('preserves collection types with unary comma return in list-returning PowerShell helpers', () => {
+  it('preserves collection types with unary comma return and safe PSObject JSON handling in PowerShell helpers', () => {
     const extractFn = (source: string, fnName: string): string => {
       const startRe = new RegExp(`function\\s+${fnName}\\b[^{]*\\{`);
       const m = startRe.exec(source);
@@ -139,7 +142,17 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     const dragTray = fs.readFileSync(path.join(ROOT, 'windows', 'DragTray.ps1'), 'utf8');
 
     expect(extractFn(catalogStore, 'ConvertTo-MutablePsObject')).toMatch(/return\s+,\$list\b/);
-    expect(extractFn(catalogStore, 'Ensure-ArrayList')).toMatch(/return\s+,\$list\b/);
+    expect(extractFn(catalogStore, 'ConvertFrom-SafeJson')).toMatch(/return\s+,\$res\b/);
+
+    const ensureArrayList = extractFn(catalogStore, 'Ensure-ArrayList');
+    expect(ensureArrayList).toMatch(/return\s+,\$list\b/);
+    expect(ensureArrayList).toContain('System.Collections.IDictionary');
+
+    expect(extractFn(catalogStore, 'Append-JsonString')).toContain('System.Text.StringBuilder');
+    const writeJson = extractFn(catalogStore, 'Write-JsonValue');
+    expect(writeJson).toContain('System.Collections.IDictionary');
+    expect(writeJson).toContain('PSParameterizedProperty');
+    expect(extractFn(catalogStore, 'ConvertTo-SafeJson')).toContain('System.Text.StringBuilder');
 
     const personalGet = extractFn(catalogStore, 'Get-PersonalPalettesList');
     const personalGetReturns = personalGet.match(/return\b[^\r\n;]*/g) || [];
@@ -157,7 +170,10 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       expect(ret).toMatch(/^return\s+,\$rows\b/);
     }
 
-    expect(extractFn(dragTray, 'ConvertTo-MutableTrayObj')).toMatch(/return\s+,\$list\b/);
+    expect(dragTray).toContain('CatalogStore.ps1');
+    expect(dragTray).toContain('ConvertTo-SafeJson');
+    expect(dragTray).toContain('ConvertFrom-SafeJson');
+    expect(dragTray).toContain('SetFileDropList');
   });
 });
 
