@@ -43,6 +43,7 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       '/api/health',
       '/api/config',
       '/api/config/theme',
+      '/api/config/preferences',
       '/api/config/test-path',
       '/api/config/catalog',
       '/api/catalog',
@@ -52,6 +53,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       '/api/index/scan',
       '/api/index/discover',
       '/api/app/quit',
+      '/api/app/heartbeat',
+      '/api/app/closing',
       '/api/thumbs/',
       '/api/thumbs/upload',
       '/api/thumbs/item/',
@@ -77,6 +80,10 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       expect(psHttp).toContain(route);
     }
 
+    // Modern Explorer folder picker (OpenFileDialog with ValidateNames = $false, no legacy FolderBrowserDialog)
+    expect(psHttp).not.toContain('FolderBrowserDialog');
+    expect(psHttp).toContain('ValidateNames = $false');
+
     const vbsPath = path.join(ROOT, 'windows', 'Launch-UCLAssets.vbs');
     expect(fs.existsSync(vbsPath)).toBe(true);
     const vbs = fs.readFileSync(vbsPath, 'utf8');
@@ -85,6 +92,7 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
 
     const startPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'Start-UCLAssets.ps1'), 'utf8');
     expect(startPs1).toContain('running.json');
+    expect(startPs1).toContain('ClosingRequestedUtc');
 
     const aecParsers = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'AecParsers.ps1'), 'utf8');
     expect(aecParsers).toContain('Array]::IndexOf');
@@ -92,6 +100,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
 
     expect(fs.existsSync(path.join(ROOT, 'windows', 'Launch-UCLAssets.cmd'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'windows', 'web', 'index.html'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'windows', 'web', 'favicon.svg'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'windows', 'web', 'favicon.ico'))).toBe(true);
   });
 
   it('prevents PowerShell 5.1 parser traps, $pid conflicts, $env:Name( bugs, and non-ASCII encoding hazards', () => {

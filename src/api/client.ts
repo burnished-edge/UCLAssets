@@ -273,4 +273,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  heartbeat: () =>
+    apiRequest<{ ok: boolean }>('/api/app/heartbeat', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  setPreferences: (prefs: { theme?: 'dark' | 'light'; showTooltips?: boolean }) =>
+    apiRequest<{ config: AppConfig }>('/api/config/preferences', {
+      method: 'POST',
+      body: JSON.stringify(prefs),
+    }),
 };

@@ -80,7 +80,7 @@ export const LeftNavRail: React.FC = () => {
       <aside className={`nav-rail ${navCollapsed ? 'collapsed' : ''}`}>
         <div className="nav-brand">
           <div className="brand-mark">
-            <div className="brand-badge">UA</div>
+            <img src="./favicon.svg" alt="UCLAssets" className="brand-badge-img" />
             {!navCollapsed && (
               <div className="brand-text">
                 <span className="brand-name">UCLAssets</span>

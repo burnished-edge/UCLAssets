@@ -1,7 +1,9 @@
 import React, { useEffect } from 'react';
+import { withTokenQuery } from './api/client';
 import { useAppStore } from './store/useAppStore';
 import { BrokenPathsView } from './components/BrokenPathsView';
 import { ChannelView } from './components/ChannelView';
+import { GlobalTooltipLayer } from './components/GlobalTooltipLayer';
 import { HomeChannelsView } from './components/HomeChannelsView';
 import { LeftNavRail } from './components/LeftNavRail';
 import { PaletteView } from './components/PaletteView';
@@ -25,6 +27,30 @@ export const App: React.FC = () => {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    let notified = false;
+    const notifyClosing = () => {
+      if (notified || useAppStore.getState().appStopped) return;
+      notified = true;
+      const url = withTokenQuery('/api/app/closing');
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon(url, '{}');
+        } else {
+          void fetch(url, { method: 'POST', body: '{}', keepalive: true });
+        }
+      } catch {
+        // ignore unload error
+      }
+    };
+    window.addEventListener('pagehide', notifyClosing);
+    window.addEventListener('beforeunload', notifyClosing);
+    return () => {
+      window.removeEventListener('pagehide', notifyClosing);
+      window.removeEventListener('beforeunload', notifyClosing);
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -82,6 +108,7 @@ export const App: React.FC = () => {
       </div>
 
       <SetupCatalogModal />
+      <GlobalTooltipLayer />
 
       {toasts.length > 0 && (
         <div className="toast-stack" role="status" aria-live="polite">

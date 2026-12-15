@@ -54,6 +54,7 @@ interface AppStoreState {
   catalog: CatalogState;
   personalPalettes: Palette[];
   theme: 'dark' | 'light';
+  showTooltips: boolean;
   navCollapsed: boolean;
 
   route: MainViewRoute;
@@ -83,6 +84,7 @@ interface AppStoreState {
   init: () => Promise<void>;
   refreshCatalog: () => Promise<void>;
   setTheme: (theme: 'dark' | 'light') => Promise<void>;
+  setShowTooltips: (show: boolean) => Promise<void>;
   toggleNavCollapsed: () => void;
   setRoute: (route: MainViewRoute) => void;
   setActiveGroupId: (groupId: string | null) => void;
@@ -222,6 +224,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         // ignore transient poll error
       }
     }, 2800);
+
+    // Lightweight heartbeat so the Windows host knows this window is still open
+    setInterval(() => {
+      if (get().appStopped) return;
+      void api.heartbeat().catch(() => {
+        // ignore transient error
+      });
+    }, 4000);
   };
 
   return {
@@ -232,6 +242,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     catalog: EMPTY_CATALOG,
     personalPalettes: [],
     theme: 'dark',
+    showTooltips: true,
     navCollapsed: false,
 
     route: { kind: 'home' },
@@ -276,12 +287,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       try {
         const [caps, cfgRes] = await Promise.all([api.health(), api.getConfig()]);
         const theme = cfgRes.config.theme === 'light' ? 'light' : 'dark';
+        const showTooltips = cfgRes.config.showTooltips !== false;
         document.documentElement.setAttribute('data-theme', theme);
         set({
           capabilities: caps,
           config: cfgRes.config,
           status: cfgRes.status,
           theme,
+          showTooltips,
         });
 
         if (cfgRes.status.connected) {
@@ -316,6 +329,16 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set({ theme });
       try {
         const res = await api.setTheme(theme);
+        set({ config: res.config });
+      } catch {
+        // ignore
+      }
+    },
+
+    setShowTooltips: async (show) => {
+      set({ showTooltips: show });
+      try {
+        const res = await api.setPreferences({ showTooltips: show });
         set({ config: res.config });
       } catch {
         // ignore

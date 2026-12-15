@@ -186,10 +186,18 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {!status?.readOnly && (
             <>
-              <button className="btn btn-primary" onClick={() => setShowIndexModal(true)}>
+              <button
+                className="btn btn-primary"
+                onClick={() => setShowIndexModal(true)}
+                title="Scan a local or network folder (including all nested subfolders) into this channel without moving files"
+              >
                 <FolderPlus size={14} /> Index Folder
               </button>
-              <button className="btn" onClick={() => setShowUrlModal(true)}>
+              <button
+                className="btn"
+                onClick={() => setShowUrlModal(true)}
+                title="Bookmark a web resource or manufacturer spec page inside this channel"
+              >
                 <Globe size={14} /> Add URL
               </button>
             </>
@@ -200,6 +208,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
             onClick={() =>
               setRightLens(rightLens === 'channel-tools' ? null : 'channel-tools')
             }
+            title="Open Tag IO (.tsv export/import), Tag Import, Key Cards, and filter visibility tools"
           >
             <Wrench size={14} /> Channel Tools
           </button>

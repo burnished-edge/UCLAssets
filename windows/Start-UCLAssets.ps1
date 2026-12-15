@@ -197,21 +197,51 @@ try {
 
     # System Tray Icon for clean control & exit
     $script:Running = $true
+    $script:ClientEverConnected = $false
+    $script:LastClientSeenUtc = [DateTime]::UtcNow
+    $script:ClosingRequestedUtc = $null
+
     $onQuit = { $script:Running = $false }
+    $onActivity = {
+        $script:ClientEverConnected = $true
+        $script:LastClientSeenUtc = [DateTime]::UtcNow
+        $script:ClosingRequestedUtc = $null
+    }
+    $onClosing = {
+        $script:ClosingRequestedUtc = [DateTime]::UtcNow
+    }
+
     $notify = New-Object System.Windows.Forms.NotifyIcon
-    $notify.Icon = [System.Drawing.SystemIcons]::Application
+    $trayIconPath = Join-Path $WebDir 'favicon.ico'
+    $trayIcon = $null
+    if ([System.IO.File]::Exists($trayIconPath)) {
+        try { $trayIcon = New-Object System.Drawing.Icon($trayIconPath) } catch {}
+    }
+    if ($null -ne $trayIcon) {
+        $notify.Icon = $trayIcon
+    } else {
+        $notify.Icon = [System.Drawing.SystemIcons]::Application
+    }
     $notify.Text = "UCLAssets (Port $port)"
     $notify.Visible = $true
 
     $menu = New-Object System.Windows.Forms.ContextMenuStrip
     $miOpen = $menu.Items.Add('Open UCLAssets')
-    $miOpen.Add_Click({ Open-UCLAssetsBrowser $appUrl })
+    $miOpen.Add_Click({
+        $script:ClosingRequestedUtc = $null
+        $script:LastClientSeenUtc = [DateTime]::UtcNow
+        Open-UCLAssetsBrowser $appUrl
+    })
     $miTray = $menu.Items.Add('Open Drag-to-Revit Tray')
     $miTray.Add_Click($openDragTray)
     $miExit = $menu.Items.Add('Exit UCLAssets')
     $miExit.Add_Click({ $script:Running = $false })
     $notify.ContextMenuStrip = $menu
-    $notify.Add_DoubleClick({ Open-UCLAssetsBrowser $appUrl })
+    $notify.Add_DoubleClick({
+        $script:ClosingRequestedUtc = $null
+        $script:LastClientSeenUtc = [DateTime]::UtcNow
+        Open-UCLAssetsBrowser $appUrl
+    })
 
     Write-Host "UCLAssets running at $appUrl"
     Open-UCLAssetsBrowser $appUrl
@@ -220,8 +250,23 @@ try {
     while ($script:Running) {
         while ($listener.Pending()) {
             $client = $listener.AcceptTcpClient()
-            Invoke-HandleHttpClient -Client $client -Ctx $ctx -Token $token -WebDir $WebDir -Port $port -OnOpenDragTray $openDragTray -OnQuit $onQuit
+            Invoke-HandleHttpClient -Client $client -Ctx $ctx -Token $token -WebDir $WebDir -Port $port -OnOpenDragTray $openDragTray -OnQuit $onQuit -OnActivity $onActivity -OnClosing $onClosing
         }
+
+        if ($null -ne $script:ClosingRequestedUtc) {
+            if (([DateTime]::UtcNow - $script:ClosingRequestedUtc).TotalSeconds -ge 3.0) {
+                Write-StartupLog 'Browser window closed; shutting down UCLAssets cleanly.'
+                $script:Running = $false
+                break
+            }
+        } elseif ($script:ClientEverConnected) {
+            if (([DateTime]::UtcNow - $script:LastClientSeenUtc).TotalSeconds -ge 20.0) {
+                Write-StartupLog 'No browser heartbeat for 20s; shutting down UCLAssets cleanly.'
+                $script:Running = $false
+                break
+            }
+        }
+
         if (([DateTime]::UtcNow - $lastStreamCheck).TotalSeconds -ge 60) {
             $lastStreamCheck = [DateTime]::UtcNow
             if ($ctx.Connected -and -not $ctx.ReadOnly) {

@@ -152,7 +152,9 @@ function Invoke-HandleHttpClient {
         [string]$WebDir,
         [int]$Port,
         [scriptblock]$OnOpenDragTray,
-        [scriptblock]$OnQuit = $null
+        [scriptblock]$OnQuit = $null,
+        [scriptblock]$OnActivity = $null,
+        [scriptblock]$OnClosing = $null
     )
     $Client.ReceiveTimeout = 2000
     $Client.SendTimeout = 15000
@@ -206,6 +208,21 @@ function Invoke-HandleHttpClient {
             return
         }
 
+        if ($pathname -eq '/api/app/closing' -and $method -eq 'POST') {
+            Send-HttpJson $stream 200 @{ ok = $true }
+            if ($null -ne $OnClosing) { & $OnClosing }
+            return
+        }
+
+        if ($null -ne $OnActivity -and $pathname -ne '/api/app/quit') {
+            & $OnActivity
+        }
+
+        if ($pathname -eq '/api/app/heartbeat' -and $method -eq 'POST') {
+            Send-HttpJson $stream 200 @{ ok = $true }
+            return
+        }
+
         $bodyObj = if ($req.Body) { ConvertFrom-SafeJson $req.Body } else { @{} }
 
         if ($pathname -eq '/api/config' -and $method -eq 'GET') {
@@ -213,6 +230,16 @@ function Invoke-HandleHttpClient {
         }
         elseif ($pathname -eq '/api/config/theme' -and $method -eq 'POST') {
             $Ctx.Config['theme'] = if ($bodyObj['theme'] -eq 'light') { 'light' } else { 'dark' }
+            Write-AtomicUtf8Text $Ctx.ConfigFile (ConvertTo-SafeJson $Ctx.Config)
+            Send-HttpJson $stream 200 @{ config = $Ctx.Config }
+        }
+        elseif ($pathname -eq '/api/config/preferences' -and $method -eq 'POST') {
+            if ($bodyObj.ContainsKey('showTooltips')) {
+                $Ctx.Config['showTooltips'] = [bool]$bodyObj['showTooltips']
+            }
+            if ($bodyObj.ContainsKey('theme')) {
+                $Ctx.Config['theme'] = if ($bodyObj['theme'] -eq 'light') { 'light' } else { 'dark' }
+            }
             Write-AtomicUtf8Text $Ctx.ConfigFile (ConvertTo-SafeJson $Ctx.Config)
             Send-HttpJson $stream 200 @{ config = $Ctx.Config }
         }
@@ -259,10 +286,12 @@ function Invoke-HandleHttpClient {
             $res['status'] = Get-CatalogStatus $Ctx
             $res['catalog'] = $Ctx.State
             Send-HttpJson $stream 200 $res
+            if ($null -ne $OnActivity) { & $OnActivity }
         }
         elseif ($pathname -eq '/api/index/discover' -and $method -eq 'POST') {
             $res = Discover-IndexableFiles -Options $bodyObj
             Send-HttpJson $stream 200 $res
+            if ($null -ne $OnActivity) { & $OnActivity }
         }
         elseif ($pathname -eq '/api/app/quit' -and $method -eq 'POST') {
             Send-HttpJson $stream 200 @{ ok = $true; hostType = 'powershell' }
@@ -351,12 +380,28 @@ function Invoke-HandleHttpClient {
         elseif ($pathname -eq '/api/files/pick-folder' -and $method -eq 'POST') {
             $owner = New-Object System.Windows.Forms.Form
             $owner.TopMost = $true
-            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-            $dlg.Description = 'Select Shared Catalog or Library Folder'
+            $owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+            $dlg = New-Object System.Windows.Forms.OpenFileDialog
+            $dlg.Title = 'Select Folder (navigate or paste path in address bar, then click Open)'
+            $dlg.ValidateNames = $false
+            $dlg.CheckFileExists = $false
+            $dlg.CheckPathExists = $true
+            $dlg.DereferenceLinks = $true
+            $dlg.FileName = 'Select Folder'
+            $dlg.Filter = 'Folders|*.this_extension_does_not_exist'
             $res = $dlg.ShowDialog($owner)
-            $chosen = if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $dlg.SelectedPath } else { $null }
+            $chosen = $null
+            if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.FileName) {
+                $candidate = [System.IO.Path]::GetDirectoryName($dlg.FileName)
+                if ([System.IO.Directory]::Exists($dlg.FileName)) {
+                    $chosen = $dlg.FileName
+                } elseif ($candidate -and [System.IO.Directory]::Exists($candidate)) {
+                    $chosen = $candidate
+                }
+            }
             $dlg.Dispose()
             $owner.Dispose()
+            if ($null -ne $OnActivity) { & $OnActivity }
             Send-HttpJson $stream 200 @{ supported = $true; path = $chosen }
         }
         elseif ($pathname -eq '/api/files/pick-files' -and $method -eq 'POST') {
@@ -368,6 +413,7 @@ function Invoke-HandleHttpClient {
             $paths = if ($res -eq [System.Windows.Forms.DialogResult]::OK) { @($dlg.FileNames) } else { @() }
             $dlg.Dispose()
             $owner.Dispose()
+            if ($null -ne $OnActivity) { & $OnActivity }
             Send-HttpJson $stream 200 @{ supported = $true; paths = $paths }
         }
         elseif ($pathname -eq '/api/files/verify-paths' -and $method -eq 'POST') {

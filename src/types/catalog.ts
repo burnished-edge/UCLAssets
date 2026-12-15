@@ -191,6 +191,7 @@ export interface AppConfig {
   sharedCatalogPath: string | null;
   localCacheDir: string;
   theme: 'dark' | 'light';
+  showTooltips?: boolean;
   recentCatalogs: string[];
 }
 

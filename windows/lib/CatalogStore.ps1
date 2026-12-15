@@ -594,6 +594,7 @@ function New-CatalogStoreContext {
         sharedCatalogPath = $null
         localCacheDir     = $defaultCache
         theme             = 'dark'
+        showTooltips      = $true
         recentCatalogs    = (New-Object System.Collections.ArrayList)
     }
 
@@ -603,6 +604,7 @@ function New-CatalogStoreContext {
             if ($loaded['sharedCatalogPath']) { $cfg['sharedCatalogPath'] = [string]$loaded['sharedCatalogPath'] }
             if ($loaded['localCacheDir']) { $cfg['localCacheDir'] = [string]$loaded['localCacheDir'] }
             if ($loaded['theme'] -eq 'light') { $cfg['theme'] = 'light' }
+            if ($loaded.ContainsKey('showTooltips')) { $cfg['showTooltips'] = [bool]$loaded['showTooltips'] }
             if ($loaded['recentCatalogs']) { $cfg['recentCatalogs'] = Ensure-ArrayList $loaded['recentCatalogs'] }
         } catch {}
     }

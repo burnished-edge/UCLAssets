@@ -149,6 +149,7 @@ export class CatalogStore extends EventEmitter {
       sharedCatalogPath: loaded.sharedCatalogPath ?? null,
       localCacheDir: loaded.localCacheDir || defaultCache,
       theme: loaded.theme === 'light' ? 'light' : 'dark',
+      showTooltips: loaded.showTooltips !== false,
       recentCatalogs: Array.isArray(loaded.recentCatalogs) ? loaded.recentCatalogs : [],
     };
     this.saveConfig(cfg);
@@ -185,6 +186,17 @@ export class CatalogStore extends EventEmitter {
 
   public getConfig(): AppConfig {
     return { ...this.config };
+  }
+
+  public updatePreferences(prefs: { theme?: 'dark' | 'light'; showTooltips?: boolean }): AppConfig {
+    if (prefs.theme === 'light' || prefs.theme === 'dark') {
+      this.config.theme = prefs.theme;
+    }
+    if (typeof prefs.showTooltips === 'boolean') {
+      this.config.showTooltips = prefs.showTooltips;
+    }
+    this.saveConfig(this.config);
+    return this.getConfig();
   }
 
   public updateTheme(theme: 'dark' | 'light'): AppConfig {

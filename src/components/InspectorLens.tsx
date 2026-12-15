@@ -6,6 +6,7 @@ import {
   Flag,
   FolderOpen,
   GripVertical,
+  Maximize2,
   MessageSquarePlus,
   Plus,
   Trash2,
@@ -15,6 +16,7 @@ import {
 import { v4 as uuidv4 } from 'uuid';
 import { api, withTokenQuery } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+import { PreviewLightboxModal } from './PreviewLightboxModal';
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
@@ -41,6 +43,7 @@ export const InspectorLens: React.FC = () => {
   const [newTagKey, setNewTagKey] = useState('');
   const [newTagVal, setNewTagVal] = useState('');
   const [commentText, setCommentText] = useState('');
+  const [showLightbox, setShowLightbox] = useState(false);
 
   const item = focusedItemId ? catalog.items[focusedItemId] : null;
 
@@ -155,9 +158,16 @@ export const InspectorLens: React.FC = () => {
     ['Modified', item.fileModifiedAt ? new Date(item.fileModifiedAt).toLocaleDateString() : undefined],
   ];
 
+  const canExpandPreview = Boolean(
+    item.thumbnailId ||
+      item.fileExtension === 'pdf' ||
+      item.metadata?.sidecarPath ||
+      item.metadata?.sidecarPdfPath
+  );
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Preview Box with Drag-Drop + Ctrl+V */}
+      {/* Preview Box with Click-to-Pop-Out + Drag-Drop + Ctrl+V */}
       <div
         className="lens-section"
         onDragOver={(e) => {
@@ -174,16 +184,22 @@ export const InspectorLens: React.FC = () => {
         }}
       >
         <div
+          className={`inspector-preview-box ${canExpandPreview ? 'clickable' : ''}`}
           style={{
-            aspectRatio: '16 / 10',
-            borderRadius: 8,
-            overflow: 'hidden',
             background: item.thumbnailId ? 'var(--card-thumb-bg)' : 'var(--bg-surface-elevated)',
-            border: '1px solid var(--border-default)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
           }}
+          onClick={() => {
+            if (canExpandPreview) setShowLightbox(true);
+          }}
+          role={canExpandPreview ? 'button' : undefined}
+          tabIndex={canExpandPreview ? 0 : undefined}
+          onKeyDown={(e) => {
+            if (canExpandPreview && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              setShowLightbox(true);
+            }
+          }}
+          title={canExpandPreview ? 'Click to pop out a larger scalable preview window' : undefined}
         >
           {item.thumbnailId ? (
             <img
@@ -201,12 +217,21 @@ export const InspectorLens: React.FC = () => {
               </div>
             </div>
           )}
+          {canExpandPreview && (
+            <span className="inspector-expand-badge">
+              <Maximize2 size={12} /> Pop Out
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <strong style={{ fontSize: 14, wordBreak: 'break-word' }}>{item.displayName}</strong>
           {!status?.readOnly && (
-            <label className="btn btn-sm" style={{ cursor: 'pointer', flexShrink: 0 }}>
+            <label
+              className="btn btn-sm"
+              style={{ cursor: 'pointer', flexShrink: 0 }}
+              title="Upload a custom image file to replace this item's thumbnail"
+            >
               <Upload size={12} /> Replace Thumb
               <input
                 type="file"
@@ -227,10 +252,14 @@ export const InspectorLens: React.FC = () => {
 
         {!status?.readOnly && (
           <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
-            <Clipboard size={11} /> Tip: Copy a Revit detail screenshot and press Ctrl+V to save as JPEG thumb.
+            <Clipboard size={11} /> Click preview to pop out · Ctrl+V pastes a screenshot thumb.
           </div>
         )}
       </div>
+
+      {showLightbox && (
+        <PreviewLightboxModal item={item} onClose={() => setShowLightbox(false)} />
+      )}
 
       {/* Actions & Path */}
       <div className="lens-section">
@@ -256,11 +285,20 @@ export const InspectorLens: React.FC = () => {
                 ? window.open(item.filePath, '_blank', 'noopener')
                 : void api.openFile(item.filePath)
             }
+            title={
+              item.itemType === 'url'
+                ? 'Open this URL in your web browser'
+                : 'Open this file in its default Windows application'
+            }
           >
             <ExternalLink size={12} /> Open
           </button>
           {item.itemType === 'file' && (
-            <button className="btn btn-sm" onClick={() => void api.revealFile(item.filePath)}>
+            <button
+              className="btn btn-sm"
+              onClick={() => void api.revealFile(item.filePath)}
+              title="Open Windows Explorer and highlight this source file"
+            >
               <FolderOpen size={12} /> Reveal
             </button>
           )}
@@ -275,6 +313,7 @@ export const InspectorLens: React.FC = () => {
               await api.copyPath(item.filePath);
               addToast('Copied path', 'success');
             }}
+            title="Copy the full local or UNC file path to your clipboard"
           >
             <Copy size={12} /> Copy Path
           </button>

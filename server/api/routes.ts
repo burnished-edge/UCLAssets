@@ -158,6 +158,13 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
         return;
       }
 
+      if (pathname === '/api/config/preferences' && method === 'POST') {
+        const body = await readJsonBody<{ theme?: 'dark' | 'light'; showTooltips?: boolean }>(req);
+        const config = ctx.store.updatePreferences(body);
+        sendJson(res, 200, { config });
+        return;
+      }
+
       if (pathname === '/api/config/test-path' && method === 'POST') {
         const body = await readJsonBody<{ path: string }>(req);
         sendJson(res, 200, ctx.store.testCatalogPath(body.path));
@@ -265,6 +272,11 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
 
       if (pathname === '/api/app/quit' && method === 'POST') {
         sendJson(res, 200, { ok: true, hostType: 'node' });
+        return;
+      }
+
+      if ((pathname === '/api/app/heartbeat' || pathname === '/api/app/closing') && method === 'POST') {
+        sendJson(res, 200, { ok: true });
         return;
       }
 

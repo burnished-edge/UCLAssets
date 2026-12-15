@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Download,
   HardDrive,
+  HelpCircle,
   Layers,
   Power,
   Sparkles,
@@ -14,6 +15,8 @@ export const SettingsView: React.FC = () => {
   const status = useAppStore((s) => s.status);
   const config = useAppStore((s) => s.config);
   const capabilities = useAppStore((s) => s.capabilities);
+  const showTooltips = useAppStore((s) => s.showTooltips);
+  const setShowTooltips = useAppStore((s) => s.setShowTooltips);
   const setShowSetupModal = useAppStore((s) => s.setShowSetupModal);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
   const quitApp = useAppStore((s) => s.quitApp);
@@ -181,18 +184,54 @@ export const SettingsView: React.FC = () => {
         </p>
       </div>
 
+      {/* UI Preferences */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <HelpCircle size={18} color="var(--accent-primary)" />
+            <div>
+              <strong>Hover Tooltips</strong>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, margin: '2px 0 0' }}>
+                Show helpful descriptions when hovering the cursor over buttons, filters, and controls.
+              </p>
+            </div>
+          </div>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              cursor: 'pointer',
+              fontWeight: 600,
+              flexShrink: 0,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={showTooltips}
+              onChange={(e) => void setShowTooltips(e.target.checked)}
+            />
+            {showTooltips ? 'Enabled' : 'Disabled'}
+          </label>
+        </div>
+      </div>
+
       {/* App Lifecycle / Quit */}
       <div className="panel-card">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div>
-            <strong>Quit UCLAssets Background Service</strong>
+            <strong>Quit UCLAssets</strong>
             <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, margin: '4px 0 0' }}>
-              Closing the browser window keeps UCLAssets running in the Windows system tray for
-              fast reopening. Click <strong>Quit UCLAssets</strong> to stop the local background
-              process completely.
+              Closing the app window automatically shuts down the local UCLAssets background service
+              within a few seconds. You can also click <strong>Quit UCLAssets</strong> to stop it immediately.
             </p>
           </div>
-          <button className="btn btn-danger" onClick={() => void quitApp()} style={{ flexShrink: 0 }}>
+          <button
+            className="btn btn-danger"
+            onClick={() => void quitApp()}
+            style={{ flexShrink: 0 }}
+            title="Stop the local UCLAssets service immediately"
+          >
             <Power size={14} /> Quit UCLAssets
           </button>
         </div>
