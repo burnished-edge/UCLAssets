@@ -294,4 +294,59 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  inspectPat: (itemId: string) =>
+    apiRequest<{
+      itemId: string;
+      filePath: string;
+      rawText: string;
+      parsed: import('../utils/patEngine').PatParseResult;
+    }>(`/api/pat/inspect?itemId=${encodeURIComponent(itemId)}`),
+  savePat: (payload: {
+    itemId: string;
+    mode?: 'inplace' | 'copy';
+    rawText?: string;
+    name?: string;
+    description?: string;
+    type?: import('../utils/patEngine').PatPatternType;
+    units?: import('../utils/patEngine').PatUnits;
+    autoFix?: boolean;
+  }) =>
+    apiRequest<{
+      ok: boolean;
+      savedPath: string;
+      parsed: import('../utils/patEngine').PatParseResult;
+      status: CatalogStatus;
+      catalog: CatalogState;
+    }>('/api/pat/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  splitPat: (payload: { itemId: string; organizeByType?: boolean; autoFix?: boolean }) =>
+    apiRequest<{
+      ok: boolean;
+      createdCount: number;
+      createdPaths: string[];
+      status: CatalogStatus;
+      catalog: CatalogState;
+    }>('/api/pat/split', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  exportPatBundle: (payload: {
+    itemIds: string[];
+    target: 'revit-drafting' | 'revit-model' | 'bluebeam-pat' | 'bluebeam-bhx';
+    units?: 'INCH' | 'MM';
+    scaleFactor?: number;
+    bundleName?: string;
+  }) =>
+    apiRequest<{
+      filename: string;
+      mimeType: string;
+      content: string;
+      warnings: string[];
+      count: number;
+    }>('/api/pat/export', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

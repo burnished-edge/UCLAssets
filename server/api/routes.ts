@@ -19,6 +19,17 @@ import {
 import type { StreamWatcherManager } from '../services/streamWatcher.js';
 import { decodeDataUrl, rasterizeToJpeg } from '../services/thumbnailService.js';
 import { fetchUrlMetadata } from '../services/urlMetadata.js';
+import { extractMetadataAndThumbnail } from '../parsers/metadataExtractor.js';
+import { exportDefsToBhx } from '../parsers/patParser.js';
+import {
+  compilePatBundle,
+  formatPatDefinition,
+  parsePatText,
+  sanitizePatName,
+  type PatDefinition,
+  type PatPatternType,
+  type PatUnits,
+} from '../../src/utils/patEngine.js';
 import { CatalogStore, ReadOnlyCatalogError } from '../store/catalogStore.js';
 
 export interface ServerContext {
@@ -39,6 +50,7 @@ const MIME_TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.jpe': 'image/jpeg',
   '.gif': 'image/gif',
   '.webp': 'image/webp',
   '.pdf': 'application/pdf',
@@ -581,6 +593,269 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           status: ctx.store.getStatus(),
           catalog: ctx.store.getState(),
           personalPalettes: ctx.store.getPersonalPalettes(),
+        });
+        return;
+      }
+
+      // --- .PAT Hatch Manager Endpoints ---
+      if (pathname === '/api/pat/inspect' && method === 'GET') {
+        const itemId = url.searchParams.get('itemId') || '';
+        const item = ctx.store.getState().items[itemId];
+        if (!item || item.itemType !== 'file') {
+          sendJson(res, 404, { error: 'Pattern item not found.' });
+          return;
+        }
+        if (!fs.existsSync(item.filePath)) {
+          sendJson(res, 404, { error: `File not found on disk: ${item.filePath}` });
+          return;
+        }
+        const rawText = fs.readFileSync(item.filePath, 'utf8');
+        const parsed = parsePatText(rawText);
+        sendJson(res, 200, {
+          itemId: item.id,
+          filePath: item.filePath,
+          rawText,
+          parsed,
+        });
+        return;
+      }
+
+      if (pathname === '/api/pat/save' && method === 'POST') {
+        if (ctx.store.getStatus().readOnly) {
+          throw new ReadOnlyCatalogError('Catalog is read-only; cannot save .pat changes.');
+        }
+        const body = await readJsonBody<{
+          itemId?: string;
+          mode?: 'inplace' | 'copy';
+          rawText?: string;
+          name?: string;
+          description?: string;
+          type?: PatPatternType;
+          units?: PatUnits;
+          autoFix?: boolean;
+        }>(req);
+        const item = body.itemId ? ctx.store.getState().items[body.itemId] : undefined;
+        if (!item || item.itemType !== 'file') {
+          sendJson(res, 404, { error: 'Pattern item not found.' });
+          return;
+        }
+        if (!fs.existsSync(item.filePath)) {
+          sendJson(res, 404, { error: `File not found on disk: ${item.filePath}` });
+          return;
+        }
+
+        let nextText = body.rawText;
+        if (typeof nextText !== 'string') {
+          const existingText = fs.readFileSync(item.filePath, 'utf8');
+          const parsed = parsePatText(existingText);
+          if (parsed.patterns.length === 0) {
+            sendJson(res, 400, { error: 'No valid pattern definitions found to update.' });
+            return;
+          }
+          const updatedDefs = parsed.patterns.map((def, idx) => {
+            if (idx !== 0) return def;
+            return {
+              ...def,
+              name: body.name !== undefined ? body.name : def.name,
+              description: body.description !== undefined ? body.description : def.description,
+              type: body.type ?? def.type,
+              units: body.units ?? def.units,
+            };
+          });
+          nextText = updatedDefs
+            .map((d) => formatPatDefinition(d, { includeRevitHeader: true, autoFix: Boolean(body.autoFix) }))
+            .join('\r\n');
+        } else if (body.autoFix) {
+          const parsed = parsePatText(nextText);
+          if (parsed.patterns.length > 0) {
+            nextText = parsed.patterns
+              .map((d) => formatPatDefinition(d, { includeRevitHeader: true, autoFix: true }))
+              .join('\r\n');
+          }
+        }
+
+        const mode = body.mode === 'copy' ? 'copy' : 'inplace';
+        let targetPath = item.filePath;
+        if (mode === 'copy') {
+          const dir = path.dirname(item.filePath);
+          const stem = path.basename(item.filePath, path.extname(item.filePath));
+          const parsedNew = parsePatText(nextText);
+          const baseName = sanitizePatName(parsedNew.patterns[0]?.name || `${stem}_copy`);
+          targetPath = path.join(dir, `${baseName}.pat`);
+          let counter = 2;
+          while (fs.existsSync(targetPath)) {
+            targetPath = path.join(dir, `${baseName}_${counter}.pat`);
+            counter++;
+          }
+        }
+
+        fs.writeFileSync(targetPath, nextText, 'utf8');
+
+        if (mode === 'copy') {
+          await indexPathsIntoChannel(ctx.store, {
+            channelId: item.channelId,
+            paths: [targetPath],
+            folderTagMode: 'none',
+          });
+        } else {
+          const extracted = await extractMetadataAndThumbnail(targetPath, ctx.store);
+          const st = fs.statSync(targetPath);
+          const mergedTags = { ...item.tags, ...extracted.autoTags };
+          ctx.store.appendOp('ITEM_PATCH', {
+            itemId: item.id,
+            patch: {
+              fileSize: st.size,
+              fileModifiedAt: st.mtime.toISOString(),
+              metadata: { ...item.metadata, ...extracted.metadata },
+              tags: mergedTags,
+              thumbnailId: extracted.thumbnailId ?? item.thumbnailId,
+              thumbnailSource: extracted.thumbnailId ? extracted.thumbnailSource : item.thumbnailSource,
+              thumbnailNeedsReview: extracted.thumbnailNeedsReview,
+            },
+          });
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          savedPath: targetPath,
+          parsed: parsePatText(nextText),
+          status: ctx.store.getStatus(),
+          catalog: ctx.store.getState(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/pat/split' && method === 'POST') {
+        if (ctx.store.getStatus().readOnly) {
+          throw new ReadOnlyCatalogError('Catalog is read-only; cannot split .pat files.');
+        }
+        const body = await readJsonBody<{
+          itemId?: string;
+          organizeByType?: boolean;
+          autoFix?: boolean;
+        }>(req);
+        const item = body.itemId ? ctx.store.getState().items[body.itemId] : undefined;
+        if (!item || item.itemType !== 'file') {
+          sendJson(res, 404, { error: 'Pattern item not found.' });
+          return;
+        }
+        if (!fs.existsSync(item.filePath)) {
+          sendJson(res, 404, { error: `File not found on disk: ${item.filePath}` });
+          return;
+        }
+
+        const rawText = fs.readFileSync(item.filePath, 'utf8');
+        const parsed = parsePatText(rawText);
+        if (parsed.patterns.length < 2) {
+          sendJson(res, 400, { error: 'This .pat file contains fewer than 2 patterns.' });
+          return;
+        }
+
+        const baseDir = path.dirname(item.filePath);
+        const organizeByType = body.organizeByType !== false;
+        const createdPaths: string[] = [];
+
+        for (const def of parsed.patterns) {
+          const safeName = sanitizePatName(def.name);
+          const subDir = organizeByType
+            ? path.join(baseDir, def.type === 'MODEL' ? 'model' : 'drafting')
+            : baseDir;
+          fs.mkdirSync(subDir, { recursive: true });
+          let outPath = path.join(subDir, `${safeName}.pat`);
+          let n = 2;
+          while (fs.existsSync(outPath) && normalizeComparePath(outPath) !== normalizeComparePath(item.filePath)) {
+            outPath = path.join(subDir, `${safeName}_${n}.pat`);
+            n++;
+          }
+          const content = formatPatDefinition(def, {
+            includeRevitHeader: true,
+            autoFix: body.autoFix !== false,
+          });
+          fs.writeFileSync(outPath, content, 'utf8');
+          createdPaths.push(outPath);
+        }
+
+        await indexPathsIntoChannel(ctx.store, {
+          channelId: item.channelId,
+          paths: createdPaths,
+          folderTagMode: organizeByType ? 'folder_key' : 'none',
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          createdCount: createdPaths.length,
+          createdPaths,
+          status: ctx.store.getStatus(),
+          catalog: ctx.store.getState(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/pat/export' && method === 'POST') {
+        const body = await readJsonBody<{
+          itemIds?: string[];
+          target?: 'revit-drafting' | 'revit-model' | 'bluebeam-pat' | 'bluebeam-bhx';
+          units?: 'INCH' | 'MM';
+          scaleFactor?: number;
+          bundleName?: string;
+        }>(req);
+
+        const state = ctx.store.getState();
+        const itemIds = Array.isArray(body.itemIds) ? body.itemIds : [];
+        const defs: PatDefinition[] = [];
+        const warnings: string[] = [];
+
+        for (const id of itemIds) {
+          const item = state.items[id];
+          if (!item || item.itemType !== 'file' || item.fileExtension.toLowerCase() !== 'pat') continue;
+          if (!fs.existsSync(item.filePath)) {
+            warnings.push(`Skipped missing file: ${item.displayName}`);
+            continue;
+          }
+          try {
+            const parsed = parsePatText(fs.readFileSync(item.filePath, 'utf8'));
+            defs.push(...parsed.patterns);
+          } catch (err) {
+            warnings.push(`Failed to parse ${item.displayName}: ${String(err)}`);
+          }
+        }
+
+        if (defs.length === 0) {
+          sendJson(res, 400, { error: 'No valid .pat items selected for export.' });
+          return;
+        }
+
+        const target = body.target ?? 'revit-drafting';
+        const safeBundle = (body.bundleName || 'UCLAssets_Hatches').replace(/[^A-Za-z0-9_-]+/g, '_');
+
+        if (target === 'bluebeam-bhx') {
+          const resBhx = exportDefsToBhx(defs, {
+            title: body.bundleName || 'UCLAssets Hatch Patterns',
+            scaleFactor: body.scaleFactor ?? 1,
+            units: body.units ?? 'INCH',
+          });
+          sendJson(res, 200, {
+            filename: `${safeBundle}.bhx`,
+            mimeType: 'application/xml; charset=utf-8',
+            content: resBhx.content,
+            warnings: [...warnings, ...resBhx.warnings],
+            count: resBhx.hatchCount,
+          });
+          return;
+        }
+
+        const resPat = compilePatBundle(defs, {
+          target,
+          units: body.units ?? 'INCH',
+          scaleFactor: body.scaleFactor ?? 1,
+          headerComment: body.bundleName || 'UCLAssets Compiled Hatch Bundle',
+        });
+        sendJson(res, 200, {
+          filename: `${safeBundle}_${target}.pat`,
+          mimeType: 'text/plain; charset=utf-8',
+          content: resPat.content,
+          warnings: [...warnings, ...resPat.warnings],
+          count: resPat.patternCount,
         });
         return;
       }

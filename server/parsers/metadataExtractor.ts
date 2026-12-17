@@ -2,17 +2,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ContentMetadata, ThumbnailSource } from '../../src/types/catalog.js';
 import type { CatalogStore } from '../store/catalogStore.js';
+import {
+  parseDwfFile,
+  parseDxfFile,
+  parseOlePreviewFile,
+  parsePsdFile,
+  parseRpcFile,
+  parseUrlShortcutFile,
+} from './availFormats.js';
 import { parseDwgFile } from './dwgParser.js';
 import { extractOfficeThumbnail } from './officeParser.js';
+import { parseBhxFile, parsePatFile } from './patParser.js';
 import { parseRevitFile } from './revitParser.js';
 import { parseRhinoFile } from './rhinoParser.js';
 import { parseSkpFile } from './skpParser.js';
 import { rasterizeToJpeg } from '../services/thumbnailService.js';
+import { fetchUrlMetadata } from '../services/urlMetadata.js';
 
-const SIDECAR_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp']);
-const NATIVE_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp', '.gif', '.svg']);
+const SIDECAR_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.jpe', '.png', '.tif', '.tiff', '.bmp', '.webp', '.tga']);
+const NATIVE_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.jpe', '.png', '.webp', '.tif', '.tiff', '.bmp', '.gif', '.svg', '.tga']);
 const REVIT_EXTS = new Set(['rvt', 'rfa', 'rte', 'rft']);
 const OFFICE_EXTS = new Set(['docx', 'xlsx', 'pptx']);
+const OLE_PREVIEW_EXTS = new Set(['max', 'dgn', 'cel']);
 
 export interface ExtractedAssetInfo {
   metadata: ContentMetadata;
@@ -77,6 +88,10 @@ export async function extractMetadataAndThumbnail(
       const res = parseDwgFile(filePath);
       metadata = { ...metadata, ...res.metadata };
       embeddedPreview = res.previewImageBuffer;
+    } else if (ext === 'dxf') {
+      const res = parseDxfFile(filePath);
+      metadata = { ...metadata, ...res.metadata };
+      embeddedPreview = res.previewImageBuffer;
     } else if (ext === 'skp') {
       const res = parseSkpFile(filePath);
       metadata = { ...metadata, ...res.metadata };
@@ -85,6 +100,42 @@ export async function extractMetadataAndThumbnail(
       const res = parseRhinoFile(filePath);
       metadata = { ...metadata, ...res.metadata };
       embeddedPreview = res.previewImageBuffer;
+    } else if (ext === 'pat') {
+      const res = parsePatFile(filePath);
+      metadata = { ...metadata, ...res.metadata };
+      embeddedPreview = res.previewImageBuffer;
+    } else if (ext === 'bhx') {
+      const res = parseBhxFile(filePath);
+      metadata = { ...metadata, ...res.metadata };
+      embeddedPreview = res.previewImageBuffer;
+    } else if (ext === 'dwf' || ext === 'dwfx') {
+      const res = parseDwfFile(filePath);
+      metadata = { ...metadata, ...res.metadata };
+      embeddedPreview = res.previewImageBuffer;
+    } else if (ext === 'psd' || ext === 'psb') {
+      const res = parsePsdFile(filePath);
+      metadata = { ...metadata, ...res.metadata };
+      embeddedPreview = res.previewImageBuffer;
+    } else if (OLE_PREVIEW_EXTS.has(ext)) {
+      const res = parseOlePreviewFile(filePath, ext);
+      metadata = { ...metadata, ...res.metadata };
+      embeddedPreview = res.previewImageBuffer;
+    } else if (ext === 'rpc') {
+      const res = parseRpcFile(filePath);
+      metadata = { ...metadata, ...res.metadata };
+      embeddedPreview = res.previewImageBuffer;
+    } else if (ext === 'url') {
+      const parsedUrl = parseUrlShortcutFile(filePath);
+      if (parsedUrl.targetUrl) {
+        metadata.targetUrl = parsedUrl.targetUrl;
+        try {
+          const urlMeta = await fetchUrlMetadata(parsedUrl.targetUrl);
+          if (urlMeta.title) metadata.urlTitle = urlMeta.title;
+          if (urlMeta.faviconUrl) metadata.faviconUrl = urlMeta.faviconUrl;
+        } catch {
+          // ignore network errors during offline indexing
+        }
+      }
     } else if (OFFICE_EXTS.has(ext)) {
       embeddedPreview = extractOfficeThumbnail(filePath);
     }
@@ -105,6 +156,18 @@ export async function extractMetadataAndThumbnail(
   if (metadata.dwgVersion) autoTags['AutoCAD Version'] = [metadata.dwgVersion];
   if (metadata.skpVersion) autoTags['SketchUp Version'] = [metadata.skpVersion];
   if (metadata.rhinoVersion) autoTags['Rhino Version'] = [metadata.rhinoVersion];
+  if (metadata.patType && metadata.patType !== 'UNKNOWN') {
+    autoTags['Pattern Type'] = [metadata.patType === 'MODEL' ? 'Model' : 'Drafting'];
+  }
+  if (metadata.patUnits && metadata.patUnits !== 'UNKNOWN') {
+    autoTags['Pattern Units'] = [metadata.patUnits === 'MM' ? 'Metric (mm)' : 'Imperial (in)'];
+  }
+  if (metadata.patPatternCount && metadata.patPatternCount > 1) {
+    autoTags['Multi-Pattern'] = ['Yes'];
+  }
+  if (metadata.formatVersion) {
+    autoTags['Format'] = [metadata.formatVersion];
+  }
 
   // 3. 4-Tier JPEG Thumbnail Pipeline
   let thumbnailId: string | null = null;
@@ -116,7 +179,7 @@ export async function extractMetadataAndThumbnail(
   if (sidecars.imageSidecar) {
     try {
       const raw = fs.readFileSync(sidecars.imageSidecar);
-      const rast = await rasterizeToJpeg(raw);
+      const rast = await rasterizeToJpeg(raw, path.extname(sidecars.imageSidecar));
       thumbnailId = store.saveThumbJpeg(rast.jpegBuffer);
       thumbnailSource = 'sidecar';
       thumbnailNeedsReview = rast.lowDetail;
@@ -131,7 +194,7 @@ export async function extractMetadataAndThumbnail(
     if (NATIVE_IMAGE_EXTS.has(`.${ext}`)) {
       try {
         const raw = fs.readFileSync(filePath);
-        const rast = await rasterizeToJpeg(raw);
+        const rast = await rasterizeToJpeg(raw, ext);
         thumbnailId = store.saveThumbJpeg(rast.jpegBuffer);
         thumbnailSource = 'embedded';
         thumbnailNeedsReview = rast.lowDetail;

@@ -13,6 +13,7 @@ $script:MimeMap = @{
     '.png'  = 'image/png'
     '.jpg'  = 'image/jpeg'
     '.jpeg' = 'image/jpeg'
+    '.jpe'  = 'image/jpeg'
     '.gif'  = 'image/gif'
     '.webp' = 'image/webp'
     '.pdf'  = 'application/pdf'
@@ -506,6 +507,230 @@ function Invoke-HandleHttpClient {
             }
             if ($bodyObj['personalPalettes']) { Save-PersonalPalettesList -Ctx $Ctx -Palettes $bodyObj['personalPalettes'] | Out-Null }
             Send-HttpJson $stream 200 @{ ok = $true; status = (Get-CatalogStatus $Ctx); catalog = $Ctx.State; personalPalettes = (Get-PersonalPalettesList $Ctx) }
+        }
+        elseif ($pathname -eq '/api/pat/inspect' -and $method -eq 'GET') {
+            $itemId = [string]$query['itemId']
+            if (-not $itemId -or -not $Ctx.State['items'].ContainsKey($itemId)) {
+                Send-HttpJson $stream 404 @{ error = 'Pattern item not found.' }
+            } else {
+                $it = $Ctx.State['items'][$itemId]
+                $fp = [string]$it['filePath']
+                if (-not [System.IO.File]::Exists($fp)) {
+                    Send-HttpJson $stream 404 @{ error = "File not found on disk: $fp" }
+                } else {
+                    $rawText = [System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8)
+                    $parsed = Parse-PatText $rawText
+                    Send-HttpJson $stream 200 @{
+                        itemId   = $itemId
+                        filePath = $fp
+                        rawText  = $rawText
+                        parsed   = $parsed
+                    }
+                }
+            }
+        }
+        elseif ($pathname -eq '/api/pat/save' -and $method -eq 'POST') {
+            if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
+            $itemId = [string]$bodyObj['itemId']
+            if (-not $itemId -or -not $Ctx.State['items'].ContainsKey($itemId)) {
+                Send-HttpJson $stream 404 @{ error = 'Pattern item not found.' }
+            } else {
+                $it = $Ctx.State['items'][$itemId]
+                $fp = [string]$it['filePath']
+                if (-not [System.IO.File]::Exists($fp)) {
+                    Send-HttpJson $stream 404 @{ error = "File not found on disk: $fp" }
+                } else {
+                    $autoFix = [bool]$bodyObj['autoFix']
+                    $nextText = $null
+                    if ($bodyObj.ContainsKey('rawText') -and $null -ne $bodyObj['rawText']) {
+                        $nextText = [string]$bodyObj['rawText']
+                        if ($autoFix) {
+                            $pTmp = Parse-PatText $nextText
+                            if ($pTmp['patterns'].Count -gt 0) {
+                                $blocks = New-Object System.Collections.ArrayList
+                                foreach ($d in $pTmp['patterns']) { [void]$blocks.Add((Format-PatDefinition $d $true $true)) }
+                                $nextText = $blocks -join "`r`n"
+                            }
+                        }
+                    } else {
+                        $existingText = [System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8)
+                        $pOld = Parse-PatText $existingText
+                        if ($pOld['patterns'].Count -eq 0) {
+                            Send-HttpJson $stream 400 @{ error = 'No valid pattern definitions found to update.' }
+                            return
+                        }
+                        $firstDef = $pOld['patterns'][0]
+                        if ($bodyObj.ContainsKey('name') -and $null -ne $bodyObj['name']) { $firstDef['name'] = [string]$bodyObj['name'] }
+                        if ($bodyObj.ContainsKey('description') -and $null -ne $bodyObj['description']) { $firstDef['description'] = [string]$bodyObj['description'] }
+                        if ($bodyObj.ContainsKey('type') -and $bodyObj['type']) { $firstDef['type'] = [string]$bodyObj['type'] }
+                        if ($bodyObj.ContainsKey('units') -and $bodyObj['units']) { $firstDef['units'] = [string]$bodyObj['units'] }
+                        $blocks = New-Object System.Collections.ArrayList
+                        foreach ($d in $pOld['patterns']) { [void]$blocks.Add((Format-PatDefinition $d $true $autoFix)) }
+                        $nextText = $blocks -join "`r`n"
+                    }
+
+                    $mode = if ([string]$bodyObj['mode'] -eq 'copy') { 'copy' } else { 'inplace' }
+                    $targetPath = $fp
+                    if ($mode -eq 'copy') {
+                        $dir = [System.IO.Path]::GetDirectoryName($fp)
+                        $stem = [System.IO.Path]::GetFileNameWithoutExtension($fp)
+                        $pNew = Parse-PatText $nextText
+                        $bName = if ($pNew['patterns'].Count -gt 0) { Sanitize-PatName ([string]$pNew['patterns'][0]['name']) } else { Sanitize-PatName "${stem}_copy" }
+                        $targetPath = [System.IO.Path]::Combine($dir, "$bName.pat")
+                        $cnt = 2
+                        while ([System.IO.File]::Exists($targetPath)) {
+                            $targetPath = [System.IO.Path]::Combine($dir, "${bName}_${cnt}.pat")
+                            $cnt++
+                        }
+                    }
+
+                    [System.IO.File]::WriteAllText($targetPath, $nextText, (New-Object System.Text.UTF8Encoding($false)))
+
+                    if ($mode -eq 'copy') {
+                        $scanOpts = @{
+                            channelId     = [string]$it['channelId']
+                            paths         = @($targetPath)
+                            folderTagMode = 'none'
+                        }
+                        [void](Invoke-IndexPathsIntoChannel -Ctx $Ctx -Options $scanOpts)
+                    } else {
+                        $extInfo = Get-AssetMetadataAndThumb $Ctx $targetPath
+                        $fi = New-Object System.IO.FileInfo($targetPath)
+                        $mergedMeta = @{}
+                        if ($it['metadata'] -is [hashtable]) {
+                            foreach ($mk in $it['metadata'].psbase.Keys) { $mergedMeta[$mk] = $it['metadata'][$mk] }
+                        }
+                        foreach ($mk in $extInfo['metadata'].psbase.Keys) { $mergedMeta[$mk] = $extInfo['metadata'][$mk] }
+                        $mergedTags = @{}
+                        if ($it['tags'] -is [hashtable]) {
+                            foreach ($tk in $it['tags'].psbase.Keys) { $mergedTags[$tk] = $it['tags'][$tk] }
+                        }
+                        foreach ($tk in $extInfo['autoTags'].psbase.Keys) { $mergedTags[$tk] = $extInfo['autoTags'][$tk] }
+
+                        $nextThumbId = if ($extInfo['thumbId']) { $extInfo['thumbId'] } else { $it['thumbnailId'] }
+                        $nextThumbSrc = if ($extInfo['thumbId']) { $extInfo['thumbSource'] } else { $it['thumbnailSource'] }
+                        $patchObj = @{
+                            fileSize             = $fi.Length
+                            fileModifiedAt       = $fi.LastWriteTimeUtc.ToString('o')
+                            metadata             = $mergedMeta
+                            tags                 = $mergedTags
+                            thumbnailId          = $nextThumbId
+                            thumbnailSource      = $nextThumbSrc
+                            thumbnailNeedsReview = $extInfo['needsReview']
+                        }
+                        [void](Append-CatalogOp -Ctx $Ctx -Type 'ITEM_PATCH' -Payload @{ itemId = $itemId; patch = $patchObj })
+                    }
+
+                    Send-HttpJson $stream 200 @{
+                        ok        = $true
+                        savedPath = $targetPath
+                        parsed    = (Parse-PatText $nextText)
+                        status    = (Get-CatalogStatus $Ctx)
+                        catalog   = $Ctx.State
+                    }
+                }
+            }
+        }
+        elseif ($pathname -eq '/api/pat/split' -and $method -eq 'POST') {
+            if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
+            $itemId = [string]$bodyObj['itemId']
+            if (-not $itemId -or -not $Ctx.State['items'].ContainsKey($itemId)) {
+                Send-HttpJson $stream 404 @{ error = 'Pattern item not found.' }
+            } else {
+                $it = $Ctx.State['items'][$itemId]
+                $fp = [string]$it['filePath']
+                if (-not [System.IO.File]::Exists($fp)) {
+                    Send-HttpJson $stream 404 @{ error = "File not found on disk: $fp" }
+                } else {
+                    $rawText = [System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8)
+                    $parsed = Parse-PatText $rawText
+                    if ($parsed['patterns'].Count -lt 2) {
+                        Send-HttpJson $stream 400 @{ error = 'This .pat file contains fewer than 2 patterns.' }
+                    } else {
+                        $baseDir = [System.IO.Path]::GetDirectoryName($fp)
+                        $orgByType = if ($bodyObj.ContainsKey('organizeByType')) { [bool]$bodyObj['organizeByType'] } else { $true }
+                        $autoFix = if ($bodyObj.ContainsKey('autoFix')) { [bool]$bodyObj['autoFix'] } else { $true }
+                        $created = New-Object System.Collections.ArrayList
+                        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+                        foreach ($def in $parsed['patterns']) {
+                            $safeName = Sanitize-PatName ([string]$def['name'])
+                            $subDir = $baseDir
+                            if ($orgByType) {
+                                $subFolder = if ($def['type'] -eq 'MODEL') { 'model' } else { 'drafting' }
+                                $subDir = [System.IO.Path]::Combine($baseDir, $subFolder)
+                            }
+                            if (-not [System.IO.Directory]::Exists($subDir)) { [void][System.IO.Directory]::CreateDirectory($subDir) }
+                            $outPath = [System.IO.Path]::Combine($subDir, "$safeName.pat")
+                            $n = 2
+                            while ([System.IO.File]::Exists($outPath) -and ((Normalize-ComparePath $outPath) -ne (Normalize-ComparePath $fp))) {
+                                $outPath = [System.IO.Path]::Combine($subDir, "${safeName}_${n}.pat")
+                                $n++
+                            }
+                            $content = Format-PatDefinition $def $true $autoFix
+                            [System.IO.File]::WriteAllText($outPath, $content, $utf8NoBom)
+                            [void]$created.Add($outPath)
+                        }
+
+                        $ftMode = if ($orgByType) { 'folder_key' } else { 'none' }
+                        [void](Invoke-IndexPathsIntoChannel -Ctx $Ctx -Options @{
+                            channelId     = [string]$it['channelId']
+                            paths         = $created
+                            folderTagMode = $ftMode
+                        })
+
+                        Send-HttpJson $stream 200 @{
+                            ok           = $true
+                            createdCount = $created.Count
+                            createdPaths = $created
+                            status       = (Get-CatalogStatus $Ctx)
+                            catalog      = $Ctx.State
+                        }
+                    }
+                }
+            }
+        }
+        elseif ($pathname -eq '/api/pat/export' -and $method -eq 'POST') {
+            $itemIds = Ensure-ArrayList $bodyObj['itemIds']
+            $defs = New-Object System.Collections.ArrayList
+            $warns = New-Object System.Collections.ArrayList
+            foreach ($id in $itemIds) {
+                $sid = [string]$id
+                if (-not $Ctx.State['items'].ContainsKey($sid)) { continue }
+                $it = $Ctx.State['items'][$sid]
+                if ([string]$it['itemType'] -ne 'file' -or ([string]$it['fileExtension']).ToLowerInvariant() -ne 'pat') { continue }
+                $fp = [string]$it['filePath']
+                if (-not [System.IO.File]::Exists($fp)) { [void]$warns.Add("Skipped missing file: $($it['displayName'])"); continue }
+                try {
+                    $p = Parse-PatText ([System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8))
+                    foreach ($d in $p['patterns']) { [void]$defs.Add($d) }
+                } catch {
+                    [void]$warns.Add("Failed to parse $($it['displayName'])")
+                }
+            }
+
+            if ($defs.Count -eq 0) {
+                Send-HttpJson $stream 400 @{ error = 'No valid .pat items selected for export.' }
+            } else {
+                $target = if ($bodyObj['target']) { [string]$bodyObj['target'] } else { 'revit-drafting' }
+                $units = if ($bodyObj['units']) { [string]$bodyObj['units'] } else { 'INCH' }
+                $scaleF = 1.0
+                if ($bodyObj['scaleFactor']) { $scaleF = [double]$bodyObj['scaleFactor'] }
+                $bName = if ($bodyObj['bundleName']) { [string]$bodyObj['bundleName'] } else { 'UCLAssets_Hatches' }
+                $safeBundle = [regex]::Replace($bName, '[^A-Za-z0-9_-]+', '_')
+
+                $res = Export-PatBundlePs -Defs $defs -Target $target -Units $units -ScaleFactor $scaleF -BundleName $bName
+                foreach ($w in $res['warnings']) { [void]$warns.Add($w) }
+                $fname = if ($target -eq 'bluebeam-bhx') { "$safeBundle.bhx" } else { "${safeBundle}_${target}.pat" }
+                $mime = if ($target -eq 'bluebeam-bhx') { 'application/xml; charset=utf-8' } else { 'text/plain; charset=utf-8' }
+                Send-HttpJson $stream 200 @{
+                    filename = $fname
+                    mimeType = $mime
+                    content  = $res['content']
+                    warnings = $warns
+                    count    = $res['count']
+                }
+            }
         }
         else {
             Send-HttpJson $stream 404 @{ error = "Unknown endpoint: $method $pathname" }

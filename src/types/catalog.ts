@@ -66,6 +66,18 @@ export interface ContentMetadata {
   needsPdfThumb?: boolean;
   urlTitle?: string;
   faviconUrl?: string;
+  targetUrl?: string;
+  patPatternName?: string;
+  patDescription?: string;
+  patType?: 'DRAFTING' | 'MODEL' | 'UNKNOWN';
+  patUnits?: 'INCH' | 'MM' | 'UNKNOWN';
+  patPatternCount?: number;
+  patLineCount?: number;
+  patLintWarnings?: string[];
+  imageWidth?: number;
+  imageHeight?: number;
+  colorMode?: string;
+  formatVersion?: string;
   extra?: Record<string, string>;
 }
 

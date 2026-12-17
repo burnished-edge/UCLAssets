@@ -18,7 +18,7 @@ import { api, withTokenQuery } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import type { ContentItem } from '../types/catalog';
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg']);
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'svg']);
 
 interface PreviewLightboxModalProps {
   item: ContentItem;

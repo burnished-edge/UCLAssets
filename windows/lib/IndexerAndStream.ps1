@@ -46,8 +46,8 @@ function Discover-IndexableFiles {
     $errors = New-Object System.Collections.ArrayList
     $subfolderCount = 0
     $skippedBackups = 0
-    $aecPrimary = @('.rvt', '.rfa', '.rte', '.rft', '.dwg', '.dxf', '.skp', '.3dm', '.ifc')
-    $sidecarImgExts = @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp')
+    $aecPrimary = @('.rvt', '.rfa', '.rte', '.rft', '.dwg', '.dxf', '.dwf', '.dwfx', '.skp', '.3dm', '.ifc', '.pat', '.bhx', '.dgn', '.cel', '.max', '.rpc')
+    $sidecarImgExts = @('.jpg', '.jpeg', '.jpe', '.png', '.tif', '.tiff', '.bmp', '.webp', '.tga')
 
     foreach ($rawP in (Ensure-ArrayList $Options['paths'])) {
         $trimmed = ([string]$rawP).Trim().Trim('"')

@@ -16,6 +16,7 @@ import {
 import { v4 as uuidv4 } from 'uuid';
 import { api, withTokenQuery } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+import { PatManagerPanel } from './PatManagerPanel';
 import { PreviewLightboxModal } from './PreviewLightboxModal';
 
 function formatBytes(bytes: number): string {
@@ -153,6 +154,14 @@ export const InspectorLens: React.FC = () => {
     ['AutoCAD Version', item.metadata.dwgVersion],
     ['SketchUp Version', item.metadata.skpVersion],
     ['Rhino Version', item.metadata.rhinoVersion],
+    ['Pattern Name', item.metadata.patPatternName],
+    ['Pattern Type', item.metadata.patType && item.metadata.patType !== 'UNKNOWN' ? item.metadata.patType : undefined],
+    ['Pattern Units', item.metadata.patUnits && item.metadata.patUnits !== 'UNKNOWN' ? item.metadata.patUnits : undefined],
+    ['Patterns in File', item.metadata.patPatternCount ? String(item.metadata.patPatternCount) : undefined],
+    ['Dimensions', item.metadata.imageWidth && item.metadata.imageHeight ? `${item.metadata.imageWidth} × ${item.metadata.imageHeight}` : undefined],
+    ['Color Mode', item.metadata.colorMode],
+    ['Format', item.metadata.formatVersion],
+    ['Target URL', item.metadata.targetUrl],
     ['File Type', item.fileExtension.toUpperCase()],
     ['Size', item.itemType === 'file' ? formatBytes(item.fileSize) : 'Web URL'],
     ['Modified', item.fileModifiedAt ? new Date(item.fileModifiedAt).toLocaleDateString() : undefined],
@@ -161,6 +170,7 @@ export const InspectorLens: React.FC = () => {
   const canExpandPreview = Boolean(
     item.thumbnailId ||
       item.fileExtension === 'pdf' ||
+      item.fileExtension === 'pat' ||
       item.metadata?.sidecarPath ||
       item.metadata?.sidecarPdfPath
   );
@@ -261,6 +271,10 @@ export const InspectorLens: React.FC = () => {
         <PreviewLightboxModal item={item} onClose={() => setShowLightbox(false)} />
       )}
 
+      {item.itemType === 'file' && item.fileExtension.toLowerCase() === 'pat' && (
+        <PatManagerPanel item={item} />
+      )}
+
       {/* Actions & Path */}
       <div className="lens-section">
         <span className="lens-label">Source Location &amp; Actions</span>
@@ -283,10 +297,12 @@ export const InspectorLens: React.FC = () => {
             onClick={() =>
               item.itemType === 'url'
                 ? window.open(item.filePath, '_blank', 'noopener')
+                : item.metadata.targetUrl
+                ? window.open(item.metadata.targetUrl, '_blank', 'noopener')
                 : void api.openFile(item.filePath)
             }
             title={
-              item.itemType === 'url'
+              item.itemType === 'url' || item.metadata.targetUrl
                 ? 'Open this URL in your web browser'
                 : 'Open this file in its default Windows application'
             }

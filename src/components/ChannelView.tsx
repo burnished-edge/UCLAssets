@@ -5,6 +5,7 @@ import {
   BookmarkPlus,
   Check,
   ChevronDown,
+  Download,
   Flag,
   FolderPlus,
   Globe,
@@ -14,6 +15,7 @@ import {
   Trash2,
   Wrench,
 } from 'lucide-react';
+import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { collectChannelFacets, type SortField } from '../utils/searchEngine';
 import { ContentCard } from './ContentCard';
@@ -392,6 +394,72 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
           >
             <GripVertical size={13} /> Drag Tray
           </button>
+          {selectedItemIds.some(
+            (id) => catalog.items[id]?.fileExtension.toLowerCase() === 'pat'
+          ) && (
+            <>
+              <button
+                className="btn btn-sm"
+                title="Compile selected .pat files into a combined Revit .pat bundle"
+                onClick={async () => {
+                  const patIds = selectedItemIds.filter(
+                    (id) => catalog.items[id]?.fileExtension.toLowerCase() === 'pat'
+                  );
+                  try {
+                    const res = await api.exportPatBundle({
+                      itemIds: patIds,
+                      target: 'revit-drafting',
+                      units: 'INCH',
+                      scaleFactor: 1,
+                      bundleName: channel.title,
+                    });
+                    const blob = new Blob([res.content], { type: res.mimeType });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = res.filename;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    addToast(`Exported ${res.count} pattern(s) to ${res.filename}`, 'success');
+                  } catch (err) {
+                    addToast(err instanceof Error ? err.message : String(err), 'error');
+                  }
+                }}
+              >
+                <Download size={13} /> Export .pat
+              </button>
+              <button
+                className="btn btn-sm"
+                title="Compile selected .pat files into a native Bluebeam Revu .bhx hatch set"
+                onClick={async () => {
+                  const patIds = selectedItemIds.filter(
+                    (id) => catalog.items[id]?.fileExtension.toLowerCase() === 'pat'
+                  );
+                  try {
+                    const res = await api.exportPatBundle({
+                      itemIds: patIds,
+                      target: 'bluebeam-bhx',
+                      units: 'INCH',
+                      scaleFactor: 1,
+                      bundleName: channel.title,
+                    });
+                    const blob = new Blob([res.content], { type: res.mimeType });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = res.filename;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    addToast(`Exported ${res.count} hatch(es) to ${res.filename}`, 'success');
+                  } catch (err) {
+                    addToast(err instanceof Error ? err.message : String(err), 'error');
+                  }
+                }}
+              >
+                <Download size={13} /> Export .bhx
+              </button>
+            </>
+          )}
           {!status?.readOnly && (
             <>
               <button

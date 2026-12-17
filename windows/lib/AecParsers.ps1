@@ -470,6 +470,32 @@ function Get-AssetMetadataAndThumb {
     } elseif ($ext -eq 'dwg') {
         $r = Parse-DwgMetadataAndPreview $FilePath
         $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -eq 'dxf') {
+        $r = Parse-DxfMetadataAndPreview $FilePath
+        $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -eq 'pat') {
+        $r = Parse-PatFileMetadataAndPreview $FilePath
+        $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -eq 'bhx') {
+        $r = Parse-BhxFileMetadataAndPreview $FilePath
+        $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -in @('dwf', 'dwfx')) {
+        $r = Parse-DwfMetadataAndPreview $FilePath
+        $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -in @('psd', 'psb')) {
+        $r = Parse-PsdMetadataAndPreview $FilePath
+        $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -in @('max', 'dgn', 'cel')) {
+        $r = Parse-OlePreviewMetadataAndPreview $FilePath $ext
+        $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -eq 'rpc') {
+        $r = Parse-RpcMetadataAndPreview $FilePath
+        $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -eq 'url') {
+        $r = Parse-UrlShortcutMetadata $FilePath
+        $meta = $r.metadata; $embedded = $r.preview
+    } elseif ($ext -eq 'emf') {
+        $embedded = Convert-EmfFileToJpegBytes $FilePath
     } elseif ($ext -in @('skp', '3dm', 'docx', 'xlsx', 'pptx')) {
         $r = Parse-OfficeOrGenericPreview $FilePath $ext
         $meta = $r.metadata; $embedded = $r.preview
@@ -485,6 +511,20 @@ function Get-AssetMetadataAndThumb {
     if ($meta['dwgVersion']) { $autoTags['AutoCAD Version'] = @([string]$meta['dwgVersion']) }
     if ($meta['skpVersion']) { $autoTags['SketchUp Version'] = @([string]$meta['skpVersion']) }
     if ($meta['rhinoVersion']) { $autoTags['Rhino Version'] = @([string]$meta['rhinoVersion']) }
+    if ($meta['patType'] -and $meta['patType'] -ne 'UNKNOWN') {
+        $ptLabel = if ($meta['patType'] -eq 'MODEL') { 'Model' } else { 'Drafting' }
+        $autoTags['Pattern Type'] = @($ptLabel)
+    }
+    if ($meta['patUnits'] -and $meta['patUnits'] -ne 'UNKNOWN') {
+        $puLabel = if ($meta['patUnits'] -eq 'MM') { 'Metric (mm)' } else { 'Imperial (in)' }
+        $autoTags['Pattern Units'] = @($puLabel)
+    }
+    if ($meta['patPatternCount'] -and [int]$meta['patPatternCount'] -gt 1) {
+        $autoTags['Multi-Pattern'] = @('Yes')
+    }
+    if ($meta['formatVersion']) {
+        $autoTags['Format'] = @([string]$meta['formatVersion'])
+    }
 
     # 4-Tier JPEG thumbnail pipeline
     $thumbId = $null
@@ -498,7 +538,7 @@ function Get-AssetMetadataAndThumb {
 
     foreach ($candDir in @($dir, [System.IO.Path]::Combine($dir, 'Thumbnails'), [System.IO.Path]::Combine($dir, '.thumbs'))) {
         if (-not [System.IO.Directory]::Exists($candDir)) { continue }
-        foreach ($imgExt in @('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp')) {
+        foreach ($imgExt in @('.jpg', '.jpeg', '.jpe', '.png', '.tif', '.tiff', '.bmp', '.tga')) {
             $cand = [System.IO.Path]::Combine($candDir, "$stem$imgExt")
             if ([System.IO.File]::Exists($cand) -and $cand -ne $FilePath) { $sidecarImg = $cand; break }
         }
@@ -511,21 +551,30 @@ function Get-AssetMetadataAndThumb {
 
     if ($sidecarImg) {
         try {
-            $rast = ConvertTo-ThumbJpegBytes ([System.IO.File]::ReadAllBytes($sidecarImg))
-            $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
-            $thumbSource = 'sidecar'
-            $needsReview = $rast.lowDetail
-            $meta['sidecarPath'] = $sidecarImg
+            $scExt = [System.IO.Path]::GetExtension($sidecarImg).TrimStart('.').ToLowerInvariant()
+            $scBytes = [System.IO.File]::ReadAllBytes($sidecarImg)
+            if ($scExt -eq 'tga') { $scBytes = Convert-TgaBytesToJpegBytes $scBytes }
+            if ($null -ne $scBytes) {
+                $rast = ConvertTo-ThumbJpegBytes $scBytes
+                $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
+                $thumbSource = 'sidecar'
+                $needsReview = $rast.lowDetail
+                $meta['sidecarPath'] = $sidecarImg
+            }
         } catch {}
     }
 
     if (-not $thumbId) {
-        if ($ext -in @('jpg', 'jpeg', 'png', 'tif', 'tiff', 'bmp', 'gif')) {
+        if ($ext -in @('jpg', 'jpeg', 'jpe', 'png', 'tif', 'tiff', 'bmp', 'gif', 'tga')) {
             try {
-                $rast = ConvertTo-ThumbJpegBytes ([System.IO.File]::ReadAllBytes($FilePath))
-                $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
-                $thumbSource = 'embedded'
-                $needsReview = $rast.lowDetail
+                $imgBytes = [System.IO.File]::ReadAllBytes($FilePath)
+                if ($ext -eq 'tga') { $imgBytes = Convert-TgaBytesToJpegBytes $imgBytes }
+                if ($null -ne $imgBytes) {
+                    $rast = ConvertTo-ThumbJpegBytes $imgBytes
+                    $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
+                    $thumbSource = 'embedded'
+                    $needsReview = $rast.lowDetail
+                }
             } catch {}
         } elseif ($null -ne $embedded) {
             try {

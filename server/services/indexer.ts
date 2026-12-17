@@ -15,8 +15,14 @@ import { extractMetadataAndThumbnail } from '../parsers/metadataExtractor.js';
 import type { CatalogStore } from '../store/catalogStore.js';
 import { normalizeTags } from '../store/stateReducer.js';
 
-const AEC_PRIMARY_EXTS = new Set(['.rvt', '.rfa', '.rte', '.rft', '.dwg', '.dxf', '.skp', '.3dm', '.ifc']);
-const SIDECAR_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp']);
+const AEC_PRIMARY_EXTS = new Set([
+  '.rvt', '.rfa', '.rte', '.rft',
+  '.dwg', '.dxf', '.dwf', '.dwfx',
+  '.skp', '.3dm', '.ifc',
+  '.pat', '.bhx',
+  '.dgn', '.cel', '.max', '.rpc',
+]);
+const SIDECAR_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.jpe', '.png', '.tif', '.tiff', '.bmp', '.webp', '.tga']);
 const REVIT_BACKUP_RE = /\.\d{4}\.(rvt|rfa|rte|rft)$/i;
 
 export function normalizeComparePath(p: string): string {

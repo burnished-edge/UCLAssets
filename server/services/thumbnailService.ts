@@ -88,9 +88,98 @@ export function decodeBmpToRgba(bmp: Buffer): { data: Buffer; width: number; hei
   return { data: rgba, width, height };
 }
 
-export async function rasterizeToJpeg(inputBuffer: Buffer): Promise<RasterizeResult> {
+/**
+ * Pure TypeScript Truevision TGA decoder (uncompressed type 2 and RLE type 10, 24-bit BGR and 32-bit BGRA).
+ */
+export function decodeTgaToRgba(tga: Buffer): { data: Buffer; width: number; height: number } {
+  if (tga.length < 18) throw new Error('Invalid TGA header');
+  const idLength = tga[0];
+  const colorMapType = tga[1];
+  const imageType = tga[2];
+  const colorMapLength = tga.readUInt16LE(5);
+  const colorMapEntrySize = tga[7];
+  const width = tga.readUInt16LE(12);
+  const height = tga.readUInt16LE(14);
+  const bpp = tga[16];
+  const descriptor = tga[17];
+
+  if (width <= 0 || height <= 0 || width > 8192 || height > 8192) {
+    throw new Error('Unsupported TGA dimensions');
+  }
+  if (imageType !== 2 && imageType !== 10) {
+    throw new Error(`Unsupported TGA image type: ${imageType}`);
+  }
+  if (bpp !== 24 && bpp !== 32) {
+    throw new Error(`Unsupported TGA bit depth: ${bpp}`);
+  }
+
+  const bytesPerPixel = bpp / 8;
+  const colorMapBytes = colorMapType === 1 ? Math.ceil((colorMapLength * colorMapEntrySize) / 8) : 0;
+  let offset = 18 + idLength + colorMapBytes;
+  const totalPixels = width * height;
+  const pixels = Buffer.alloc(totalPixels * 4);
+
+  const writePixel = (pixIdx: number, b: number, g: number, r: number, a: number) => {
+    const x = pixIdx % width;
+    const rawY = Math.floor(pixIdx / width);
+    const topDown = (descriptor & 0x20) !== 0;
+    const y = topDown ? rawY : height - 1 - rawY;
+    const dst = (y * width + x) * 4;
+    pixels[dst] = r;
+    pixels[dst + 1] = g;
+    pixels[dst + 2] = b;
+    pixels[dst + 3] = a;
+  };
+
+  if (imageType === 2) {
+    for (let i = 0; i < totalPixels && offset + bytesPerPixel <= tga.length; i++) {
+      const b = tga[offset];
+      const g = tga[offset + 1];
+      const r = tga[offset + 2];
+      const a = bytesPerPixel === 4 ? tga[offset + 3] : 255;
+      writePixel(i, b, g, r, a);
+      offset += bytesPerPixel;
+    }
+  } else {
+    let pixIdx = 0;
+    while (pixIdx < totalPixels && offset < tga.length) {
+      const header = tga[offset++];
+      const count = (header & 0x7f) + 1;
+      if ((header & 0x80) !== 0) {
+        if (offset + bytesPerPixel > tga.length) break;
+        const b = tga[offset];
+        const g = tga[offset + 1];
+        const r = tga[offset + 2];
+        const a = bytesPerPixel === 4 ? tga[offset + 3] : 255;
+        offset += bytesPerPixel;
+        for (let k = 0; k < count && pixIdx < totalPixels; k++) {
+          writePixel(pixIdx++, b, g, r, a);
+        }
+      } else {
+        for (let k = 0; k < count && pixIdx < totalPixels && offset + bytesPerPixel <= tga.length; k++) {
+          const b = tga[offset];
+          const g = tga[offset + 1];
+          const r = tga[offset + 2];
+          const a = bytesPerPixel === 4 ? tga[offset + 3] : 255;
+          offset += bytesPerPixel;
+          writePixel(pixIdx++, b, g, r, a);
+        }
+      }
+    }
+  }
+
+  return { data: pixels, width, height };
+}
+
+export async function rasterizeToJpeg(inputBuffer: Buffer, extHint?: string): Promise<RasterizeResult> {
   let pipeline: sharp.Sharp;
-  if (inputBuffer.length >= 2 && inputBuffer[0] === 0x42 && inputBuffer[1] === 0x4d) {
+  const cleanExt = (extHint || '').replace(/^\./, '').toLowerCase();
+  if (cleanExt === 'tga') {
+    const tga = decodeTgaToRgba(inputBuffer);
+    pipeline = sharp(tga.data, {
+      raw: { width: tga.width, height: tga.height, channels: 4 },
+    });
+  } else if (inputBuffer.length >= 2 && inputBuffer[0] === 0x42 && inputBuffer[1] === 0x4d) {
     const bmp = decodeBmpToRgba(inputBuffer);
     pipeline = sharp(bmp.data, {
       raw: { width: bmp.width, height: bmp.height, channels: 4 },
