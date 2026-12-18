@@ -5,6 +5,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { ContentItem } from '../types/catalog';
 import {
   PAT_SCALE_PRESETS,
+  parsePatText,
   renderPatToSvg,
   type PatParseResult,
   type PatPatternType,
@@ -31,6 +32,8 @@ export const PatManagerPanel: React.FC<PatManagerPanelProps> = ({ item }) => {
   const addToast = useAppStore((s) => s.addToast);
 
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const [splitting, setSplitting] = useState(false);
   const [parsed, setParsed] = useState<PatParseResult | null>(null);
@@ -47,14 +50,19 @@ export const PatManagerPanel: React.FC<PatManagerPanelProps> = ({ item }) => {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setLoadError(null);
     setActiveIdx(0);
     setTestScale(1);
     api
       .inspectPat(item.id)
       .then((res) => {
         if (cancelled) return;
-        setParsed(res.parsed);
-        const first = res.parsed.patterns[0];
+        const nextParsed =
+          typeof res.rawText === 'string' && res.rawText.length > 0
+            ? parsePatText(res.rawText)
+            : res.parsed ?? null;
+        setParsed(nextParsed);
+        const first = nextParsed?.patterns[0];
         if (first) {
           setEditName(first.name);
           setEditDesc(first.description);
@@ -62,8 +70,11 @@ export const PatManagerPanel: React.FC<PatManagerPanelProps> = ({ item }) => {
           setEditUnits(first.units);
         }
       })
-      .catch(() => {
-        if (!cancelled) setParsed(null);
+      .catch((err) => {
+        if (!cancelled) {
+          setParsed(null);
+          setLoadError(err instanceof Error ? err.message : String(err));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -71,7 +82,7 @@ export const PatManagerPanel: React.FC<PatManagerPanelProps> = ({ item }) => {
     return () => {
       cancelled = true;
     };
-  }, [item.id]);
+  }, [item.id, reloadNonce]);
 
   const activeDef = parsed?.patterns[activeIdx] ?? parsed?.patterns[0] ?? null;
 
@@ -166,7 +177,19 @@ export const PatManagerPanel: React.FC<PatManagerPanelProps> = ({ item }) => {
     );
   }
 
-  if (!parsed) return null;
+  if (!parsed) {
+    return (
+      <div className="lens-section" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <span className="lens-label">PAT Hatch Manager</span>
+        <div style={{ fontSize: 12, color: '#f59e0b' }}>
+          Could not load .pat details{loadError ? `: ${loadError}` : '.'}
+        </div>
+        <button className="btn btn-sm" onClick={() => setReloadNonce((n) => n + 1)}>
+          Retry
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="lens-section" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

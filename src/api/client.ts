@@ -299,7 +299,7 @@ export const api = {
       itemId: string;
       filePath: string;
       rawText: string;
-      parsed: import('../utils/patEngine').PatParseResult;
+      parsed?: import('../utils/patEngine').PatParseResult;
     }>(`/api/pat/inspect?itemId=${encodeURIComponent(itemId)}`),
   savePat: (payload: {
     itemId: string;

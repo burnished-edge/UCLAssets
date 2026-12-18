@@ -509,7 +509,7 @@ function Invoke-HandleHttpClient {
             Send-HttpJson $stream 200 @{ ok = $true; status = (Get-CatalogStatus $Ctx); catalog = $Ctx.State; personalPalettes = (Get-PersonalPalettesList $Ctx) }
         }
         elseif ($pathname -eq '/api/pat/inspect' -and $method -eq 'GET') {
-            $itemId = [string]$query['itemId']
+            $itemId = [string]$req.Query['itemId']
             if (-not $itemId -or -not $Ctx.State['items'].ContainsKey($itemId)) {
                 Send-HttpJson $stream 404 @{ error = 'Pattern item not found.' }
             } else {
@@ -519,12 +519,10 @@ function Invoke-HandleHttpClient {
                     Send-HttpJson $stream 404 @{ error = "File not found on disk: $fp" }
                 } else {
                     $rawText = [System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8)
-                    $parsed = Parse-PatText $rawText
                     Send-HttpJson $stream 200 @{
                         itemId   = $itemId
                         filePath = $fp
                         rawText  = $rawText
-                        parsed   = $parsed
                     }
                 }
             }
