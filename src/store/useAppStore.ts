@@ -68,6 +68,7 @@ interface AppStoreState {
   onlyFlagged: boolean;
   onlyBroken: boolean;
   onlyNeedsThumb: boolean;
+  onlyNeedsClassification: boolean;
   sortBy: SortField;
   sortDir: SortDirection;
   gridZoom: number;
@@ -96,7 +97,7 @@ interface AppStoreState {
   toggleTagFilter: (key: string, value: string) => void;
   toggleKeyMatchMode: (key: string) => void;
   clearFilters: () => void;
-  setQuickFilter: (flag: 'flagged' | 'broken' | 'needsThumb', val: boolean) => void;
+  setQuickFilter: (flag: 'flagged' | 'broken' | 'needsThumb' | 'needsClassification', val: boolean) => void;
   setSort: (sortBy: SortField, sortDir?: SortDirection) => void;
   setGridZoom: (zoom: number) => void;
   selectItem: (itemId: string, multi?: boolean, rangeItems?: ContentItem[]) => void;
@@ -127,6 +128,7 @@ function normalizeCatalogState(raw: CatalogState): CatalogState {
     const rawKcc = ch.keyCardConfig as Partial<Channel['keyCardConfig']> | undefined;
     channels[id] = {
       ...ch,
+      autoTagProfile: ch.autoTagProfile || 'general',
       groupIds: Array.isArray(ch.groupIds) ? ch.groupIds : [],
       tagOrder: Array.isArray(ch.tagOrder) ? ch.tagOrder : [],
       hiddenTagKeys: Array.isArray(ch.hiddenTagKeys) ? ch.hiddenTagKeys : [],
@@ -147,6 +149,14 @@ function normalizeCatalogState(raw: CatalogState): CatalogState {
     items[id] = {
       ...item,
       tags: item.tags && typeof item.tags === 'object' ? item.tags : {},
+      autoAppliedTags:
+        item.autoAppliedTags && typeof item.autoAppliedTags === 'object'
+          ? item.autoAppliedTags
+          : undefined,
+      suppressedAutoTags:
+        item.suppressedAutoTags && typeof item.suppressedAutoTags === 'object'
+          ? item.suppressedAutoTags
+          : undefined,
       metadata: item.metadata && typeof item.metadata === 'object' ? item.metadata : {},
     };
   }
@@ -261,6 +271,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     onlyFlagged: false,
     onlyBroken: false,
     onlyNeedsThumb: false,
+    onlyNeedsClassification: false,
     sortBy: 'name',
     sortDir: 'asc',
     gridZoom: 3,
@@ -302,6 +313,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           theme,
           showTooltips,
         });
+
+        try {
+          const taxRes = await api.getTaxonomy();
+          if (taxRes?.taxonomy?.querySynonyms) {
+            searchEngine.setQuerySynonyms(taxRes.taxonomy.querySynonyms);
+          }
+        } catch {
+          // Non-fatal: continue without query synonyms if unavailable
+        }
 
         if (cfgRes.status.connected) {
           const catRes = await api.getCatalog();
@@ -361,6 +381,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         onlyFlagged: false,
         onlyBroken: false,
         onlyNeedsThumb: false,
+        onlyNeedsClassification: false,
         selectedItemIds: [],
         focusedItemId: null,
         searchScopeChannelId: route.kind === 'channel' ? route.channelId : null,
@@ -430,12 +451,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         onlyFlagged: false,
         onlyBroken: false,
         onlyNeedsThumb: false,
+        onlyNeedsClassification: false,
         searchQuery: '',
       }),
 
     setQuickFilter: (flag, val) => {
       if (flag === 'flagged') set({ onlyFlagged: val });
       else if (flag === 'broken') set({ onlyBroken: val });
+      else if (flag === 'needsClassification') set({ onlyNeedsClassification: val });
       else set({ onlyNeedsThumb: val });
     },
 

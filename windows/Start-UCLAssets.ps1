@@ -112,6 +112,7 @@ try {
     Write-StartupLog "Launching UCLAssets (ScriptDir=$ScriptDir, PID=$PID)"
 
     . (Join-Path $ScriptDir 'lib\CatalogStore.ps1')
+    . (Join-Path $ScriptDir 'lib\AecTaxonomy.ps1')
     . (Join-Path $ScriptDir 'lib\AecParsers.ps1')
     . (Join-Path $ScriptDir 'lib\PatAndFormats.ps1')
     . (Join-Path $ScriptDir 'lib\IndexerAndStream.ps1')

@@ -282,6 +282,7 @@ function Normalize-ChannelObject {
     $Channel['groupIds'] = Ensure-ArrayList $Channel['groupIds']
     $Channel['tagOrder'] = Ensure-ArrayList $Channel['tagOrder']
     $Channel['hiddenTagKeys'] = Ensure-ArrayList $Channel['hiddenTagKeys']
+    if (-not $Channel['autoTagProfile']) { $Channel['autoTagProfile'] = 'general' }
     $kcc = Ensure-Hashtable $Channel['keyCardConfig']
     $Channel['keyCardConfig'] = @{
         enabled        = [bool]$kcc['enabled']
@@ -366,6 +367,12 @@ function Invoke-ApplyCatalogOp {
                 if (-not $item['id']) { continue }
                 if ([string]$item['itemType'] -ne 'url') { $item['itemType'] = 'file' }
                 $item['tags'] = Normalize-TagMap $item['tags']
+                if ($item.ContainsKey('autoAppliedTags') -and $null -ne $item['autoAppliedTags']) {
+                    $item['autoAppliedTags'] = Normalize-TagMap $item['autoAppliedTags']
+                }
+                if ($item.ContainsKey('suppressedAutoTags') -and $null -ne $item['suppressedAutoTags']) {
+                    $item['suppressedAutoTags'] = Normalize-TagMap $item['suppressedAutoTags']
+                }
                 if (-not $item['metadata']) { $item['metadata'] = @{} }
                 if (-not $item['createdAt']) { $item['createdAt'] = $ts }
                 if (-not $item['updatedAt']) { $item['updatedAt'] = $ts }
@@ -403,6 +410,8 @@ function Invoke-ApplyCatalogOp {
             foreach ($pk in $patch.psbase.Keys) {
                 if ($pk -eq 'id') { continue }
                 elseif ($pk -eq 'tags') { $existing['tags'] = Normalize-TagMap $patch['tags'] }
+                elseif ($pk -eq 'autoAppliedTags') { $existing['autoAppliedTags'] = Normalize-TagMap $patch['autoAppliedTags'] }
+                elseif ($pk -eq 'suppressedAutoTags') { $existing['suppressedAutoTags'] = Normalize-TagMap $patch['suppressedAutoTags'] }
                 elseif ($pk -eq 'metadata') {
                     $meta = Ensure-Hashtable $existing['metadata']
                     $pm = Ensure-Hashtable $patch['metadata']

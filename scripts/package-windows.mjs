@@ -49,6 +49,13 @@ for (const file of appFiles) {
 copyRecursive(path.join(root, 'windows', 'lib'), path.join(appDir, 'lib'));
 copyRecursive(path.join(root, 'windows', 'web'), path.join(appDir, 'web'));
 
+if (fs.existsSync(path.join(root, 'data', 'aec-taxonomy.default.json'))) {
+  copyRecursive(
+    path.join(root, 'data', 'aec-taxonomy.default.json'),
+    path.join(appDir, 'lib', 'aec-taxonomy.default.json')
+  );
+}
+
 if (fs.existsSync(path.join(root, 'tools'))) {
   copyRecursive(path.join(root, 'tools'), path.join(appDir, 'tools'));
 }

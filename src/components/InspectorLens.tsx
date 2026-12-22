@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   Clipboard,
   Copy,
   ExternalLink,
@@ -16,7 +18,18 @@ import {
 import { v4 as uuidv4 } from 'uuid';
 import { api, withTokenQuery } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+import type { ExtractedTextSource } from '../types/catalog';
 import { PatManagerPanel } from './PatManagerPanel';
+
+const EXTRACTED_SOURCE_LABELS: Record<ExtractedTextSource, string> = {
+  dynamo_sidecar: 'Dynamo Sidecar',
+  part_atom: 'PartAtom XML',
+  type_catalog: 'Type Catalog',
+  pdf_text: 'PDF Text',
+  dxf_text: 'DXF Text',
+  windows_ocr: 'Windows OCR',
+  filename: 'Filename',
+};
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
@@ -44,6 +57,7 @@ export const InspectorLens: React.FC = () => {
   const [newTagKey, setNewTagKey] = useState('');
   const [newTagVal, setNewTagVal] = useState('');
   const [commentText, setCommentText] = useState('');
+  const [showExtractedText, setShowExtractedText] = useState(false);
 
   const item = focusedItemId ? catalog.items[focusedItemId] : null;
   const uploadFnRef = useRef<(dataUrl: string) => Promise<void>>(async () => {});
@@ -108,11 +122,23 @@ export const InspectorLens: React.FC = () => {
       setNewTagVal('');
       return;
     }
+    const patch: Record<string, unknown> = {
+      tags: { ...item.tags, [k]: [...existing, v] },
+    };
+    // If manually re-adding a previously suppressed auto-tag, unsuppress it
+    if (item.suppressedAutoTags) {
+      const nextSuppressed: Record<string, string[]> = { ...item.suppressedAutoTags };
+      const matchKey = Object.keys(nextSuppressed).find((sk) => sk.toLowerCase() === k.toLowerCase());
+      if (matchKey) {
+        const filtered = nextSuppressed[matchKey].filter((sv) => sv.toLowerCase() !== v.toLowerCase());
+        if (filtered.length === 0) delete nextSuppressed[matchKey];
+        else nextSuppressed[matchKey] = filtered;
+        patch.suppressedAutoTags = nextSuppressed;
+      }
+    }
     await dispatchOp('ITEM_PATCH', {
       itemId: item.id,
-      patch: {
-        tags: { ...item.tags, [k]: [...existing, v] },
-      },
+      patch,
     });
     setNewTagVal('');
   };
@@ -123,9 +149,20 @@ export const InspectorLens: React.FC = () => {
     const nextTags = { ...item.tags };
     if (nextList.length === 0) delete nextTags[key];
     else nextTags[key] = nextList;
+
+    // Guardrail #4: record removed tag in suppressedAutoTags so re-indexing/re-tagging never resurrects it
+    const nextSuppressed: Record<string, string[]> = { ...(item.suppressedAutoTags ?? {}) };
+    const existingSup = nextSuppressed[key] ?? [];
+    if (!existingSup.some((s) => s.toLowerCase() === val.toLowerCase())) {
+      nextSuppressed[key] = [...existingSup, val];
+    }
+
     await dispatchOp('ITEM_PATCH', {
       itemId: item.id,
-      patch: { tags: nextTags },
+      patch: {
+        tags: nextTags,
+        suppressedAutoTags: nextSuppressed,
+      },
     });
   };
 
@@ -148,8 +185,16 @@ export const InspectorLens: React.FC = () => {
   const metaRows: Array<[string, string | undefined]> = [
     ['Revit Version', item.metadata.revitVersion],
     ['Revit Build', item.metadata.revitBuild],
+    ['Revit Category', item.metadata.revitCategory],
     ['Revit Family', item.metadata.revitFamily],
     ['Revit Type', item.metadata.revitType],
+    ['Revit Types', item.metadata.revitTypes && item.metadata.revitTypes.length > 0 ? item.metadata.revitTypes.join(', ') : undefined],
+    ['Manufacturer', item.metadata.revitManufacturer],
+    ['Model', item.metadata.revitModel],
+    ['Host / Placement', item.metadata.revitHostType],
+    ['Assembly Code', item.metadata.revitAssemblyCode],
+    ['Keynote', item.metadata.revitKeynote],
+    ['OmniClass', item.metadata.revitOmniClass],
     ['Sheet Number', item.metadata.revitSheetNumber],
     ['Sheet Name', item.metadata.revitSheetName],
     ['Detail Number', item.metadata.revitDetailNumber],
@@ -380,6 +425,60 @@ export const InspectorLens: React.FC = () => {
             ))}
         </div>
       </div>
+
+      {/* Collapsible Extracted Search Text */}
+      {item.metadata.extractedText && (
+        <div className="lens-section">
+          <button
+            type="button"
+            onClick={() => setShowExtractedText((v) => !v)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              width: '100%',
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+              color: 'inherit',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              {showExtractedText ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              <span className="lens-label" style={{ margin: 0 }}>
+                Extracted Search Text
+              </span>
+            </span>
+            <span
+              className="badge"
+              style={{ fontSize: 10, padding: '2px 6px' }}
+            >
+              {EXTRACTED_SOURCE_LABELS[item.metadata.extractedTextSource ?? 'filename'] ?? 'Extracted'}
+            </span>
+          </button>
+          {showExtractedText && (
+            <pre
+              className="mono"
+              style={{
+                margin: '6px 0 0',
+                padding: '8px 10px',
+                maxHeight: 200,
+                overflowY: 'auto',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                fontSize: 11,
+                borderRadius: 6,
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              {item.metadata.extractedText}
+            </pre>
+          )}
+        </div>
+      )}
 
       {/* Tags Editor */}
       <div className="lens-section">

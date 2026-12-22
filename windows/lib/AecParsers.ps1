@@ -203,10 +203,11 @@ function Parse-RevitMetadataAndPreview {
     param([string]$FilePath)
     $meta = @{}
     $preview = $null
+    $extraMaterials = New-Object System.Collections.ArrayList
     try {
         $streams = Read-CfbfNamedStreams -FilePath $FilePath -TargetNames @('BasicFileInfo', 'ProjectInformation', 'PartAtom', 'RevitPreview4.0')
     } catch {
-        return @{ metadata = $meta; preview = $null }
+        return @{ metadata = $meta; preview = $null; extraMaterials = $extraMaterials }
     }
 
     if ($streams.ContainsKey('BasicFileInfo')) {
@@ -270,12 +271,70 @@ function Parse-RevitMetadataAndPreview {
                 @('VIEWS___Classification', 'revitClassification'),
                 @('Sheet_Number', 'revitSheetNumber'),
                 @('Sheet_Name', 'revitSheetName'),
-                @('Detail_Number', 'revitDetailNumber')
+                @('Detail_Number', 'revitDetailNumber'),
+                @('Manufacturer', 'revitManufacturer'),
+                @('Model', 'revitModel'),
+                @('Description', 'revitDescription'),
+                @('Assembly_Code', 'revitAssemblyCode'),
+                @('Keynote', 'revitKeynote'),
+                @('URL', 'revitUrl'),
+                @('Host', 'revitHostType')
             )) {
                 $tag = $pair[0]; $field = $pair[1]
                 if ($xmlText -match "<$tag(?:\s[^>]*)?>([^<]+)</$tag>") {
                     $meta[$field] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
                 }
+            }
+            if (-not $meta['revitCategory'] -and $xmlText -match '<category>\s*<term>([^<]+)</term>') {
+                $meta['revitCategory'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+            }
+            if ($xmlText -match '<OmniClass_Title(?:\s[^>]*)?>([^<]+)</OmniClass_Title>') {
+                $meta['revitOmniClass'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+            } elseif ($xmlText -match '<OmniClass_Number(?:\s[^>]*)?>([^<]+)</OmniClass_Number>') {
+                $meta['revitOmniClass'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+            }
+            if (-not $meta['revitHostType'] -and $xmlText -match '<Placement(?:\s[^>]*)?>([^<]+)</Placement>') {
+                $meta['revitHostType'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+            }
+
+            $typeList = New-Object System.Collections.ArrayList
+            $seenTypes = @{}
+            $partMatches = [regex]::Matches($xmlText, '<A:part\b[^>]*>[\s\S]*?<A:title>([^<]+)</A:title>', 'IgnoreCase')
+            foreach ($pm in $partMatches) {
+                $tn = [System.Net.WebUtility]::HtmlDecode($pm.Groups[1].Value.Trim())
+                if ($tn -and -not $seenTypes.ContainsKey($tn.ToLowerInvariant())) {
+                    $seenTypes[$tn.ToLowerInvariant()] = $true
+                    [void]$typeList.Add($tn)
+                }
+            }
+            if ($typeList.Count -gt 0) { $meta['revitTypes'] = $typeList }
+
+            $matMatches = [regex]::Matches($xmlText, '<([A-Za-z0-9_:-]*(?:Material|Finish)[A-Za-z0-9_:-]*)(?:\s[^>]*)?>([^<]+)</\1>', 'IgnoreCase')
+            $seenMats = @{}
+            foreach ($mm in $matMatches) {
+                $mv = [System.Net.WebUtility]::HtmlDecode($mm.Groups[2].Value.Trim())
+                if ($mv -and -not $seenMats.ContainsKey($mv.ToLowerInvariant())) {
+                    $seenMats[$mv.ToLowerInvariant()] = $true
+                    [void]$extraMaterials.Add($mv)
+                }
+            }
+
+            $textParts = New-Object System.Collections.ArrayList
+            foreach ($fk in @('revitFamily', 'revitCategory', 'revitManufacturer', 'revitModel', 'revitDescription', 'revitAssemblyCode', 'revitKeynote', 'revitUrl', 'revitOmniClass')) {
+                if ($meta[$fk]) { [void]$textParts.Add([string]$meta[$fk]) }
+            }
+            foreach ($extraTag in @('Assembly_Description', 'Type_Comments', 'Fire_Rating')) {
+                if ($xmlText -match "<$extraTag(?:\s[^>]*)?>([^<]+)</$extraTag>") {
+                    [void]$textParts.Add([System.Net.WebUtility]::HtmlDecode($matches[1].Trim()))
+                }
+            }
+            foreach ($tn in $typeList) { [void]$textParts.Add([string]$tn) }
+            foreach ($mv in $extraMaterials) { [void]$textParts.Add([string]$mv) }
+            if ($textParts.Count -gt 0) {
+                $joined = $textParts -join "`n"
+                if ($joined.Length -gt 16384) { $joined = $joined.Substring(0, 16384) }
+                $meta['extractedText'] = $joined
+                $meta['extractedTextSource'] = 'part_atom'
             }
             break
         }
@@ -294,7 +353,7 @@ function Parse-RevitMetadataAndPreview {
         }
     }
 
-    return @{ metadata = $meta; preview = $preview }
+    return @{ metadata = $meta; preview = $preview; extraMaterials = $extraMaterials }
 }
 
 function Parse-DwgMetadataAndPreview {
@@ -458,15 +517,258 @@ function ConvertTo-ThumbJpegBytes {
     }
 }
 
+function Split-CsvLineSimple {
+    param([string]$Line)
+    $out = New-Object System.Collections.ArrayList
+    $cur = New-Object System.Text.StringBuilder
+    $inQuotes = $false
+    for ($i = 0; $i -lt $Line.Length; $i++) {
+        $ch = $Line[$i]
+        if ($ch -eq '"') {
+            if ($inQuotes -and ($i + 1) -lt $Line.Length -and $Line[$i + 1] -eq '"') {
+                [void]$cur.Append('"')
+                $i++
+            } else {
+                $inQuotes = -not $inQuotes
+            }
+        } elseif ($ch -eq ',' -and -not $inQuotes) {
+            [void]$out.Add($cur.ToString().Trim())
+            [void]$cur.Clear()
+        } else {
+            [void]$cur.Append($ch)
+        }
+    }
+    [void]$out.Add($cur.ToString().Trim())
+    return ,$out
+}
+
+function Parse-TypeCatalogTxt {
+    param([string]$RfaFilePath)
+    $dir = [System.IO.Path]::GetDirectoryName($RfaFilePath)
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($RfaFilePath)
+    $txtPath = [System.IO.Path]::Combine($dir, "$stem.txt")
+    if (-not [System.IO.File]::Exists($txtPath)) { return $null }
+
+    try {
+        $fi = New-Object System.IO.FileInfo($txtPath)
+        $bytes = [System.IO.File]::ReadAllBytes($txtPath)
+        $text = if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+            [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+        } elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+            [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3)
+        } else {
+            [System.Text.Encoding]::UTF8.GetString($bytes)
+        }
+        $lines = @($text -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($lines.Count -lt 2 -or -not $lines[0].Contains('##')) { return $null }
+
+        $rawHeaders = Split-CsvLineSimple $lines[0]
+        $matCols = New-Object System.Collections.ArrayList
+        $mfrCol = -1; $modelCol = -1; $descCol = -1
+        for ($hIdx = 1; $hIdx -lt $rawHeaders.Count; $hIdx++) {
+            $h = ([string]$rawHeaders[$hIdx]).Split(@('##'), [System.StringSplitOptions]::None)[0].Trim().ToLowerInvariant()
+            if ($h.Contains('material') -or $h.Contains('finish')) { [void]$matCols.Add($hIdx) }
+            if ($mfrCol -eq -1 -and $h.Contains('manufacturer')) { $mfrCol = $hIdx }
+            if ($modelCol -eq -1 -and $h -eq 'model') { $modelCol = $hIdx }
+            if ($descCol -eq -1 -and $h.Contains('description')) { $descCol = $hIdx }
+        }
+
+        $types = New-Object System.Collections.ArrayList
+        $mats = New-Object System.Collections.ArrayList
+        $bits = New-Object System.Collections.ArrayList
+        $mfr = $null; $mdl = $null; $dsc = $null
+
+        for ($li = 1; $li -lt $lines.Count; $li++) {
+            $cols = Split-CsvLineSimple $lines[$li]
+            if ($cols.Count -gt 0 -and $cols[0]) {
+                [void]$types.Add([string]$cols[0])
+                [void]$bits.Add([string]$cols[0])
+            }
+            if ($mfrCol -ge 0 -and $mfrCol -lt $cols.Count -and $cols[$mfrCol]) {
+                if (-not $mfr) { $mfr = [string]$cols[$mfrCol] }
+                [void]$bits.Add([string]$cols[$mfrCol])
+            }
+            if ($modelCol -ge 0 -and $modelCol -lt $cols.Count -and $cols[$modelCol]) {
+                if (-not $mdl) { $mdl = [string]$cols[$modelCol] }
+                [void]$bits.Add([string]$cols[$modelCol])
+            }
+            if ($descCol -ge 0 -and $descCol -lt $cols.Count -and $cols[$descCol]) {
+                if (-not $dsc) { $dsc = [string]$cols[$descCol] }
+                [void]$bits.Add([string]$cols[$descCol])
+            }
+            foreach ($mc in $matCols) {
+                if ($mc -lt $cols.Count -and $cols[$mc]) {
+                    [void]$mats.Add([string]$cols[$mc])
+                    [void]$bits.Add([string]$cols[$mc])
+                }
+            }
+        }
+
+        $joined = $bits -join "`n"
+        if ($joined.Length -gt 16384) { $joined = $joined.Substring(0, 16384) }
+        return @{
+            revitTypes    = $types
+            materials     = $mats
+            extractedText = $joined
+            manufacturer  = $mfr
+            model         = $mdl
+            description   = $dsc
+            mtimeTicks    = $fi.LastWriteTimeUtc.Ticks
+        }
+    } catch { return $null }
+}
+
+function Parse-DynamoSidecarJson {
+    param([string]$FilePath)
+    $dir = [System.IO.Path]::GetDirectoryName($FilePath)
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
+    $sidecarPath = $null
+    foreach ($cd in @($dir, [System.IO.Path]::Combine($dir, 'Thumbnails'), [System.IO.Path]::Combine($dir, '.thumbs'))) {
+        $cand = [System.IO.Path]::Combine($cd, "$stem.uclassets.json")
+        if ([System.IO.File]::Exists($cand)) { $sidecarPath = $cand; break }
+    }
+    if (-not $sidecarPath) { return $null }
+
+    try {
+        $fi = New-Object System.IO.FileInfo($sidecarPath)
+        $raw = ConvertFrom-SafeJson (Read-Utf8Text $sidecarPath)
+        if (-not ($raw -is [System.Collections.IDictionary])) { return $null }
+        $parts = New-Object System.Collections.ArrayList
+        if ($raw['viewName']) { [void]$parts.Add(([string]$raw['viewName']).Trim()) }
+        if ($raw['titleOnSheet']) { [void]$parts.Add(([string]$raw['titleOnSheet']).Trim()) }
+        $mats = New-Object System.Collections.ArrayList
+        foreach ($m in (Ensure-ArrayList $raw['materials'])) {
+            $cm = ([string]$m).Trim()
+            if ($cm) { [void]$mats.Add($cm) }
+        }
+        $types = New-Object System.Collections.ArrayList
+        foreach ($t in (Ensure-ArrayList $raw['types'])) {
+            $ct = ([string]$t).Trim()
+            if ($ct) { [void]$types.Add($ct) }
+        }
+        foreach ($arrKey in @('textNotes', 'tagTexts', 'filledRegions', 'detailItems', 'materials', 'nestedFamilies', 'subcategories', 'types')) {
+            foreach ($v in (Ensure-ArrayList $raw[$arrKey])) {
+                $cv = ([string]$v).Trim()
+                if ($cv) { [void]$parts.Add($cv) }
+            }
+        }
+        $joined = $parts -join "`n"
+        if ($joined.Length -gt 16384) { $joined = $joined.Substring(0, 16384) }
+        $cat = if ($raw['category']) { ([string]$raw['category']).Trim() } else { $null }
+        $hostT = if ($raw['hostType']) { ([string]$raw['hostType']).Trim() } else { $null }
+        return @{
+            extractedText = $joined
+            materials     = $mats
+            revitCategory = $cat
+            revitHostType = $hostT
+            revitTypes    = $types
+            mtimeTicks    = $fi.LastWriteTimeUtc.Ticks
+        }
+    } catch { return $null }
+}
+
+function Invoke-WindowsOcrOnImage {
+    param([string]$ImagePath)
+    if ([string]::IsNullOrWhiteSpace($ImagePath) -or -not [System.IO.File]::Exists($ImagePath)) { return $null }
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+        $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+        $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+        $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+        $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+        }) | Select-Object -First 1
+        if ($null -eq $asTaskGeneric) { return $null }
+
+        $awaitOp = {
+            param($WinRtOp, [Type]$ResultType)
+            $t = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtOp))
+            [void]$t.Wait(8000)
+            if ($t.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) { return $t.Result }
+            return $null
+        }
+
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+        if ($null -eq $engine) { return $null }
+        $file = & $awaitOp ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImagePath)) ([Windows.Storage.StorageFile])
+        if ($null -eq $file) { return $null }
+        $stream = & $awaitOp ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        if ($null -eq $stream) { return $null }
+        try {
+            $decoder = & $awaitOp ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            if ($null -eq $decoder) { return $null }
+            $softBmp = & $awaitOp ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            if ($null -eq $softBmp) { return $null }
+            try {
+                $ocrRes = & $awaitOp ($engine.RecognizeAsync($softBmp)) ([Windows.Media.Ocr.OcrResult])
+                if ($null -ne $ocrRes -and $ocrRes.Text) {
+                    $txt = ([string]$ocrRes.Text).Trim()
+                    if ($txt.Length -gt 16384) { $txt = $txt.Substring(0, 16384) }
+                    return $txt
+                }
+            } finally { $softBmp.Dispose() }
+        } finally { $stream.Dispose() }
+    } catch { return $null }
+    return $null
+}
+
 function Get-AssetMetadataAndThumb {
-    param($Ctx, [string]$FilePath)
+    param(
+        $Ctx,
+        [string]$FilePath,
+        [string]$Profile = 'general',
+        $Taxonomy = $null,
+        $FolderSegments = $null,
+        [bool]$RunOcr = $false,
+        $ExistingMeta = $null
+    )
     $ext = [System.IO.Path]::GetExtension($FilePath).TrimStart('.').ToLowerInvariant()
+    $dispName = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
     $meta = @{}
     $embedded = $null
+    $extraMaterials = New-Object System.Collections.ArrayList
+    $baseSig = ''
+    try {
+        $fiMain = New-Object System.IO.FileInfo($FilePath)
+        $baseSig = "$($fiMain.Length):$($fiMain.LastWriteTimeUtc.ToString('o'))"
+    } catch {}
 
     if ($ext -in @('rvt', 'rfa', 'rte', 'rft')) {
         $r = Parse-RevitMetadataAndPreview $FilePath
         $meta = $r.metadata; $embedded = $r.preview
+        if ($r.extraMaterials) {
+            foreach ($em in $r.extraMaterials) { [void]$extraMaterials.Add($em) }
+        }
+        if ($ext -eq 'rfa') {
+            $tc = Parse-TypeCatalogTxt $FilePath
+            if ($null -ne $tc) {
+                if ($tc['manufacturer'] -and -not $meta['revitManufacturer']) { $meta['revitManufacturer'] = $tc['manufacturer'] }
+                if ($tc['model'] -and -not $meta['revitModel']) { $meta['revitModel'] = $tc['model'] }
+                if ($tc['description'] -and -not $meta['revitDescription']) { $meta['revitDescription'] = $tc['description'] }
+                if ($tc['revitTypes'] -and $tc['revitTypes'].Count -gt 0) {
+                    $mergedT = New-Object System.Collections.ArrayList
+                    $seenT = @{}
+                    foreach ($t in (Ensure-ArrayList $meta['revitTypes'])) {
+                        $lt = ([string]$t).ToLowerInvariant()
+                        if (-not $seenT.ContainsKey($lt)) { $seenT[$lt] = $true; [void]$mergedT.Add($t) }
+                    }
+                    foreach ($t in $tc['revitTypes']) {
+                        $lt = ([string]$t).ToLowerInvariant()
+                        if (-not $seenT.ContainsKey($lt)) { $seenT[$lt] = $true; [void]$mergedT.Add($t) }
+                    }
+                    $meta['revitTypes'] = $mergedT
+                }
+                foreach ($m in $tc['materials']) { [void]$extraMaterials.Add($m) }
+                $comb = @($meta['extractedText'], $tc['extractedText']) | Where-Object { $_ }
+                $joinedTc = $comb -join "`n"
+                if ($joinedTc.Length -gt 16384) { $joinedTc = $joinedTc.Substring(0, 16384) }
+                if ($joinedTc) {
+                    $meta['extractedText'] = $joinedTc
+                    if (-not $meta['extractedTextSource']) { $meta['extractedTextSource'] = 'type_catalog' }
+                }
+                $baseSig = "$baseSig|tc:$($tc['mtimeTicks'])"
+            }
+        }
     } elseif ($ext -eq 'dwg') {
         $r = Parse-DwgMetadataAndPreview $FilePath
         $meta = $r.metadata; $embedded = $r.preview
@@ -501,29 +803,27 @@ function Get-AssetMetadataAndThumb {
         $meta = $r.metadata; $embedded = $r.preview
     }
 
-    $autoTags = @{}
-    if ($ext) { $autoTags['File Type'] = @($ext.ToUpperInvariant()) }
-    if ($meta['revitVersion']) { $autoTags['Revit Version'] = @([string]$meta['revitVersion']) }
-    if ($meta['revitFamily']) { $autoTags['Revit Family'] = @([string]$meta['revitFamily']) }
-    if ($meta['revitType']) { $autoTags['Revit Type'] = @([string]$meta['revitType']) }
-    if ($meta['revitClassification']) { $autoTags['Classification'] = @([string]$meta['revitClassification']) }
-    if ($meta['revitSheetNumber']) { $autoTags['Sheet Number'] = @([string]$meta['revitSheetNumber']) }
-    if ($meta['dwgVersion']) { $autoTags['AutoCAD Version'] = @([string]$meta['dwgVersion']) }
-    if ($meta['skpVersion']) { $autoTags['SketchUp Version'] = @([string]$meta['skpVersion']) }
-    if ($meta['rhinoVersion']) { $autoTags['Rhino Version'] = @([string]$meta['rhinoVersion']) }
-    if ($meta['patType'] -and $meta['patType'] -ne 'UNKNOWN') {
-        $ptLabel = if ($meta['patType'] -eq 'MODEL') { 'Model' } else { 'Drafting' }
-        $autoTags['Pattern Type'] = @($ptLabel)
-    }
-    if ($meta['patUnits'] -and $meta['patUnits'] -ne 'UNKNOWN') {
-        $puLabel = if ($meta['patUnits'] -eq 'MM') { 'Metric (mm)' } else { 'Imperial (in)' }
-        $autoTags['Pattern Units'] = @($puLabel)
-    }
-    if ($meta['patPatternCount'] -and [int]$meta['patPatternCount'] -gt 1) {
-        $autoTags['Multi-Pattern'] = @('Yes')
-    }
-    if ($meta['formatVersion']) {
-        $autoTags['Format'] = @([string]$meta['formatVersion'])
+    # Tier 1 Dynamo JSON sidecar
+    $dyn = Parse-DynamoSidecarJson $FilePath
+    if ($null -ne $dyn) {
+        if ($dyn['revitCategory'] -and -not $meta['revitCategory']) { $meta['revitCategory'] = $dyn['revitCategory'] }
+        if ($dyn['revitHostType'] -and -not $meta['revitHostType']) { $meta['revitHostType'] = $dyn['revitHostType'] }
+        if ($dyn['revitTypes'] -and $dyn['revitTypes'].Count -gt 0) {
+            $mt = New-Object System.Collections.ArrayList
+            $st = @{}
+            foreach ($t in (Ensure-ArrayList $meta['revitTypes'])) { $st[([string]$t).ToLowerInvariant()] = $true; [void]$mt.Add($t) }
+            foreach ($t in $dyn['revitTypes']) { if (-not $st.ContainsKey(([string]$t).ToLowerInvariant())) { $st[([string]$t).ToLowerInvariant()] = $true; [void]$mt.Add($t) } }
+            $meta['revitTypes'] = $mt
+        }
+        foreach ($m in $dyn['materials']) { [void]$extraMaterials.Add($m) }
+        $combDyn = @($dyn['extractedText'], $meta['extractedText']) | Where-Object { $_ }
+        $joinedDyn = $combDyn -join "`n"
+        if ($joinedDyn.Length -gt 16384) { $joinedDyn = $joinedDyn.Substring(0, 16384) }
+        if ($joinedDyn) {
+            $meta['extractedText'] = $joinedDyn
+            $meta['extractedTextSource'] = 'dynamo_sidecar'
+        }
+        $baseSig = "$baseSig|dyn:$($dyn['mtimeTicks'])"
     }
 
     # 4-Tier JPEG thumbnail pipeline
@@ -564,6 +864,10 @@ function Get-AssetMetadataAndThumb {
         } catch {}
     }
 
+    if ($sidecarPdf -and -not $meta['sidecarPdfPath']) {
+        $meta['sidecarPdfPath'] = $sidecarPdf
+    }
+
     if (-not $thumbId) {
         if ($ext -in @('jpg', 'jpeg', 'jpe', 'png', 'tif', 'tiff', 'bmp', 'gif', 'tga')) {
             try {
@@ -589,6 +893,71 @@ function Get-AssetMetadataAndThumb {
     if (-not $thumbId) {
         if ($ext -eq 'pdf') { $meta['needsPdfThumb'] = $true }
         elseif ($sidecarPdf) { $meta['sidecarPdfPath'] = $sidecarPdf; $meta['needsPdfThumb'] = $true }
+    }
+
+    # Reuse cached extractedText or optionally run Tier 3 Windows OCR on sidecar image
+    if (-not $meta['extractedText'] -and $ExistingMeta -is [System.Collections.IDictionary] -and $ExistingMeta['extractedText'] -and [string]$ExistingMeta['extractedTextSignature'] -eq $baseSig) {
+        $meta['extractedText'] = [string]$ExistingMeta['extractedText']
+        if ($ExistingMeta['extractedTextSource']) { $meta['extractedTextSource'] = [string]$ExistingMeta['extractedTextSource'] }
+    }
+    if ($RunOcr -and -not $meta['extractedText'] -and $sidecarImg) {
+        $ocrTxt = Invoke-WindowsOcrOnImage $sidecarImg
+        if ($ocrTxt) {
+            $meta['extractedText'] = $ocrTxt
+            $meta['extractedTextSource'] = 'windows_ocr'
+        }
+    }
+    if ($baseSig) { $meta['extractedTextSignature'] = $baseSig }
+
+    $autoTags = @{}
+    if ($ext) { $autoTags['File Type'] = @($ext.ToUpperInvariant()) }
+    if ($meta['revitVersion']) { $autoTags['Revit Version'] = @([string]$meta['revitVersion']) }
+    if ($meta['revitFamily']) { $autoTags['Revit Family'] = @([string]$meta['revitFamily']) }
+    if ($meta['revitType']) { $autoTags['Revit Type'] = @([string]$meta['revitType']) }
+    if ($meta['revitClassification']) { $autoTags['Classification'] = @([string]$meta['revitClassification']) }
+    if ($meta['revitSheetNumber']) { $autoTags['Sheet Number'] = @([string]$meta['revitSheetNumber']) }
+    if ($meta['dwgVersion']) { $autoTags['AutoCAD Version'] = @([string]$meta['dwgVersion']) }
+    if ($meta['skpVersion']) { $autoTags['SketchUp Version'] = @([string]$meta['skpVersion']) }
+    if ($meta['rhinoVersion']) { $autoTags['Rhino Version'] = @([string]$meta['rhinoVersion']) }
+    if ($meta['patType'] -and $meta['patType'] -ne 'UNKNOWN') {
+        $ptLabel = if ($meta['patType'] -eq 'MODEL') { 'Model' } else { 'Drafting' }
+        $autoTags['Pattern Type'] = @($ptLabel)
+    }
+    if ($meta['patUnits'] -and $meta['patUnits'] -ne 'UNKNOWN') {
+        $puLabel = if ($meta['patUnits'] -eq 'MM') { 'Metric (mm)' } else { 'Imperial (in)' }
+        $autoTags['Pattern Units'] = @($puLabel)
+    }
+    if ($meta['patPatternCount'] -and [int]$meta['patPatternCount'] -gt 1) {
+        $autoTags['Multi-Pattern'] = @('Yes')
+    }
+    if ($meta['formatVersion']) {
+        $autoTags['Format'] = @([string]$meta['formatVersion'])
+    }
+
+    if (Get-Command Invoke-TaxonomyAutoTagging -ErrorAction SilentlyContinue) {
+        $activeTax = $Taxonomy
+        if ($null -eq $activeTax) {
+            $tRes = Get-AecTaxonomy -Ctx $Ctx
+            $activeTax = $tRes['taxonomy']
+        }
+        $taxOut = Invoke-TaxonomyAutoTagging -FilePath $FilePath -DisplayName $dispName -FileExtension $ext -FolderSegments $FolderSegments -Metadata $meta -Profile $Profile -Taxonomy $activeTax -ExtraMaterialValues $extraMaterials
+        $meta['needsClassification'] = [bool]$taxOut['needsClassification']
+        $taxTags = $taxOut['taxonomyTags']
+        if ($taxTags -is [System.Collections.IDictionary]) {
+            foreach ($tk in $taxTags.psbase.Keys) {
+                if (-not $autoTags.ContainsKey($tk)) { $autoTags[$tk] = New-Object System.Collections.ArrayList }
+                elseif (-not ($autoTags[$tk] -is [System.Collections.ArrayList])) {
+                    $tmpList = New-Object System.Collections.ArrayList
+                    foreach ($ev in $autoTags[$tk]) { [void]$tmpList.Add($ev) }
+                    $autoTags[$tk] = $tmpList
+                }
+                foreach ($tv in (Ensure-ArrayList $taxTags[$tk])) {
+                    $dup = $false
+                    foreach ($ev in $autoTags[$tk]) { if (([string]$ev).ToLowerInvariant() -eq ([string]$tv).ToLowerInvariant()) { $dup = $true; break } }
+                    if (-not $dup) { [void]$autoTags[$tk].Add($tv) }
+                }
+            }
+        }
     }
 
     return @{

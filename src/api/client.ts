@@ -349,4 +349,58 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getTaxonomy: () =>
+    apiRequest<{
+      taxonomy: import('../types/catalog').AecTaxonomyConfig;
+      isOverride: boolean;
+    }>('/api/taxonomy'),
+  saveTaxonomy: (taxonomy: import('../types/catalog').AecTaxonomyConfig) =>
+    apiRequest<{
+      ok: boolean;
+      taxonomy: import('../types/catalog').AecTaxonomyConfig;
+      isOverride: boolean;
+    }>('/api/taxonomy', {
+      method: 'PUT',
+      body: JSON.stringify({ taxonomy }),
+    }),
+  resetTaxonomy: () =>
+    apiRequest<{
+      ok: boolean;
+      taxonomy: import('../types/catalog').AecTaxonomyConfig;
+      isOverride: boolean;
+    }>('/api/taxonomy', {
+      method: 'PUT',
+      body: JSON.stringify({ reset: true }),
+    }),
+  retagChannel: (channelId: string, runOcr = false) =>
+    apiRequest<{
+      ok: boolean;
+      itemsUpdated: number;
+      tagsAdded: number;
+      needsClassificationCount: number;
+      ocrScanned: number;
+      status: CatalogStatus;
+      catalog: CatalogState;
+    }>(`/api/channels/${encodeURIComponent(channelId)}/retag`, {
+      method: 'POST',
+      body: JSON.stringify({ runOcr }),
+    }),
+  saveItemExtractedText: (
+    itemId: string,
+    payload: {
+      text: string;
+      source?: import('../types/catalog').ExtractedTextSource;
+      signature?: string;
+    }
+  ) =>
+    apiRequest<{
+      ok: boolean;
+      skipped?: boolean;
+      item?: import('../types/catalog').ContentItem;
+      status: CatalogStatus;
+      catalog: CatalogState;
+    }>(`/api/items/${encodeURIComponent(itemId)}/extracted-text`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

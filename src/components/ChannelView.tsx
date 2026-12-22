@@ -40,6 +40,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const onlyFlagged = useAppStore((s) => s.onlyFlagged);
   const onlyBroken = useAppStore((s) => s.onlyBroken);
   const onlyNeedsThumb = useAppStore((s) => s.onlyNeedsThumb);
+  const onlyNeedsClassification = useAppStore((s) => s.onlyNeedsClassification);
   const setQuickFilter = useAppStore((s) => s.setQuickFilter);
   const sortBy = useAppStore((s) => s.sortBy);
   const sortDir = useAppStore((s) => s.sortDir);
@@ -99,6 +100,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
       onlyFlagged,
       onlyBroken,
       onlyNeedsThumb,
+      onlyNeedsClassification,
       sortBy,
       sortDir,
     });
@@ -113,6 +115,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
     onlyFlagged,
     onlyBroken,
     onlyNeedsThumb,
+    onlyNeedsClassification,
     sortBy,
     sortDir,
     getSearchEngine,
@@ -399,6 +402,14 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
           title="Show items missing a preview thumbnail"
         >
           Missing Preview
+        </button>
+
+        <button
+          className={`btn btn-sm ${onlyNeedsClassification ? 'btn-primary' : ''}`}
+          onClick={() => setQuickFilter('needsClassification', !onlyNeedsClassification)}
+          title="Show details, CAD files, or families where no Material / Finish or Manufacturer could be auto-detected"
+        >
+          Needs Classification
         </button>
 
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AppWindow,
   Download,
@@ -7,7 +7,10 @@ import {
   Layers,
   Loader2,
   Power,
+  RotateCcw,
+  Save,
   Sparkles,
+  Tags,
   Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -21,11 +24,90 @@ export const SettingsView: React.FC = () => {
   const setShowTooltips = useAppStore((s) => s.setShowTooltips);
   const setShowSetupModal = useAppStore((s) => s.setShowSetupModal);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
+  const getSearchEngine = useAppStore((s) => s.getSearchEngine);
   const quitApp = useAppStore((s) => s.quitApp);
   const addToast = useAppStore((s) => s.addToast);
 
   const [compacting, setCompacting] = useState(false);
   const [installingShortcut, setInstallingShortcut] = useState(false);
+
+  const [taxonomyText, setTaxonomyText] = useState('');
+  const [taxonomyIsOverride, setTaxonomyIsOverride] = useState(false);
+  const [taxonomyLoading, setTaxonomyLoading] = useState(false);
+  const [taxonomySaving, setTaxonomySaving] = useState(false);
+  const [taxonomyError, setTaxonomyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setTaxonomyLoading(true);
+    api
+      .getTaxonomy()
+      .then((res) => {
+        if (!active) return;
+        setTaxonomyText(JSON.stringify(res.taxonomy, null, 2));
+        setTaxonomyIsOverride(Boolean(res.isOverride));
+        setTaxonomyError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setTaxonomyError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (active) setTaxonomyLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [status?.catalogPath]);
+
+  const handleSaveTaxonomy = async () => {
+    if (status?.readOnly) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(taxonomyText);
+    } catch (err) {
+      setTaxonomyError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    setTaxonomySaving(true);
+    setTaxonomyError(null);
+    try {
+      const res = await api.saveTaxonomy(parsed as import('../types/catalog').AecTaxonomyConfig);
+      setTaxonomyText(JSON.stringify(res.taxonomy, null, 2));
+      setTaxonomyIsOverride(true);
+      getSearchEngine().setQuerySynonyms(res.taxonomy.querySynonyms ?? []);
+      addToast('Saved AEC Auto-Tag Taxonomy override', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setTaxonomyError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setTaxonomySaving(false);
+    }
+  };
+
+  const handleResetTaxonomy = async () => {
+    if (status?.readOnly) return;
+    const confirmed = window.confirm(
+      'Reset the catalog taxonomy override back to the built-in UCLAssets default?'
+    );
+    if (!confirmed) return;
+    setTaxonomySaving(true);
+    setTaxonomyError(null);
+    try {
+      const res = await api.resetTaxonomy();
+      setTaxonomyText(JSON.stringify(res.taxonomy, null, 2));
+      setTaxonomyIsOverride(false);
+      getSearchEngine().setQuerySynonyms(res.taxonomy.querySynonyms ?? []);
+      addToast('Reset taxonomy to bundled default', 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setTaxonomyError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setTaxonomySaving(false);
+    }
+  };
 
   const handleInstallShortcut = async () => {
     setInstallingShortcut(true);
@@ -214,6 +296,68 @@ export const SettingsView: React.FC = () => {
           <code className="mono">tools/revit-dynamo/Export-UCLAssetsThumbnails.py</code> inside
           Revit&rsquo;s built-in Dynamo.
         </p>
+      </div>
+
+      {/* AEC Auto-Tag Taxonomy */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Tags size={18} color="var(--accent-primary)" />
+            <div>
+              <strong>AEC Auto-Tag Taxonomy</strong>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 12, margin: '2px 0 0' }}>
+                Shared dictionary for materials, systems, conditions, vendors, ignore phrases, and
+                search synonyms ({taxonomyIsOverride ? 'using catalog override aec-taxonomy.json' : 'using built-in default'}).
+              </p>
+            </div>
+          </div>
+          <span className="badge" style={{ flexShrink: 0 }}>
+            {taxonomyIsOverride ? 'Override Active' : 'Default'}
+          </span>
+        </div>
+
+        {taxonomyLoading ? (
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Loading taxonomy...</div>
+        ) : (
+          <>
+            <textarea
+              className="input mono"
+              value={taxonomyText}
+              onChange={(e) => {
+                setTaxonomyText(e.target.value);
+                if (taxonomyError) setTaxonomyError(null);
+              }}
+              readOnly={Boolean(status?.readOnly)}
+              spellCheck={false}
+              rows={12}
+              style={{ width: '100%', fontSize: 11.5, lineHeight: 1.4, resize: 'vertical' }}
+            />
+            {taxonomyError && (
+              <div style={{ marginTop: 6, fontSize: 12, color: 'var(--accent-danger)' }}>
+                {taxonomyError}
+              </div>
+            )}
+            {!status?.readOnly && (
+              <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => void handleSaveTaxonomy()}
+                  disabled={taxonomySaving || !status?.catalogPath}
+                >
+                  {taxonomySaving ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+                  Save Taxonomy
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => void handleResetTaxonomy()}
+                  disabled={taxonomySaving || !taxonomyIsOverride}
+                >
+                  <RotateCcw size={14} /> Reset to Default
+                </button>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* UI Preferences */}

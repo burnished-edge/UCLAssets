@@ -21,6 +21,7 @@ Dynamo Node Inputs:
   IN[4] (bool):   Overwrite existing .jpg sidecars (default False)
 """
 
+import json
 import os
 import clr
 
@@ -32,13 +33,18 @@ from Autodesk.Revit.DB import (
     CategoryType,
     DisplayStyle,
     ExportRange,
+    FamilyInstance,
+    FilledRegion,
     FilteredElementCollector,
     FitDirectionType,
     ImageExportOptions,
     ImageFileType,
     ImageResolution,
+    IndependentTag,
+    Material,
     ModelPathUtils,
     OpenOptions,
+    TextNote,
     Transaction,
     View,
     View3D,
@@ -58,6 +64,152 @@ output_folder = IN[1] if len(IN) > 1 and IN[1] else ""
 pixel_size = int(IN[2]) if len(IN) > 2 and IN[2] else 1024
 run_export = bool(IN[3]) if len(IN) > 3 else False
 overwrite = bool(IN[4]) if len(IN) > 4 else False
+
+MATERIAL_STOPLIST = set([
+    "default", "by category", "generic", "material", "none", "varies", "tbd"
+])
+
+
+def safe_str(val):
+    try:
+        return str(val).strip() if val is not None else ""
+    except Exception:
+        return ""
+
+
+def extract_sidecar_metadata(doc, view):
+    data = {
+        "schemaVersion": 1,
+        "isFamily": bool(doc.IsFamilyDocument),
+    }
+
+    if doc.IsFamilyDocument:
+        owner = doc.OwnerFamily
+        if owner is not None:
+            try:
+                if owner.FamilyCategory is not None:
+                    data["category"] = safe_str(owner.FamilyCategory.Name)
+            except Exception:
+                pass
+            try:
+                data["hostType"] = safe_str(owner.FamilyPlacementType)
+            except Exception:
+                pass
+
+        mats = []
+        seen_mats = set()
+        try:
+            for m in FilteredElementCollector(doc).OfClass(Material):
+                nm = safe_str(m.Name)
+                low = nm.lower()
+                if not nm or low in MATERIAL_STOPLIST or low.startswith("default "):
+                    continue
+                if low not in seen_mats:
+                    seen_mats.add(low)
+                    mats.append(nm)
+        except Exception:
+            pass
+        data["materials"] = sorted(mats)
+
+        nested = set()
+        try:
+            for fi in FilteredElementCollector(doc).OfClass(FamilyInstance):
+                try:
+                    sym = fi.Symbol
+                    if sym is not None and sym.Family is not None:
+                        fn = safe_str(sym.Family.Name)
+                        if fn:
+                            nested.add(fn)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        data["nestedFamilies"] = sorted(nested)
+
+        subcats = []
+        try:
+            owner_cat = owner.FamilyCategory if owner is not None else None
+            if owner_cat is not None and owner_cat.SubCategories is not None:
+                for sc in owner_cat.SubCategories:
+                    scn = safe_str(sc.Name)
+                    if scn:
+                        subcats.append(scn)
+        except Exception:
+            pass
+        data["subcategories"] = sorted(set(subcats))
+
+        type_names = []
+        try:
+            fm = doc.FamilyManager
+            if fm is not None and fm.Types is not None:
+                for ft in fm.Types:
+                    tn = safe_str(ft.Name)
+                    if tn:
+                        type_names.append(tn)
+        except Exception:
+            pass
+        data["types"] = sorted(set(type_names))
+    else:
+        if view is not None:
+            data["viewName"] = safe_str(view.Name)
+            try:
+                data["titleOnSheet"] = safe_str(view.Title)
+            except Exception:
+                pass
+
+            text_notes = []
+            try:
+                for tn in FilteredElementCollector(doc, view.Id).OfClass(TextNote):
+                    txt = safe_str(tn.Text)
+                    if txt:
+                        text_notes.append(txt)
+            except Exception:
+                pass
+            data["textNotes"] = text_notes
+
+            tag_texts = []
+            try:
+                for tg in FilteredElementCollector(doc, view.Id).OfClass(IndependentTag):
+                    txt = safe_str(tg.TagText)
+                    if txt:
+                        tag_texts.append(txt)
+            except Exception:
+                pass
+            data["tagTexts"] = tag_texts
+
+            filled = set()
+            try:
+                for fr in FilteredElementCollector(doc, view.Id).OfClass(FilledRegion):
+                    try:
+                        fr_type = doc.GetElement(fr.GetTypeId())
+                        if fr_type is not None:
+                            nm = safe_str(fr_type.Name)
+                            if nm:
+                                filled.add(nm)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            data["filledRegions"] = sorted(filled)
+
+            detail_items = set()
+            try:
+                for fi in FilteredElementCollector(doc, view.Id).OfClass(FamilyInstance):
+                    try:
+                        sym = fi.Symbol
+                        if sym is not None:
+                            fam_name = safe_str(sym.FamilyName)
+                            typ_name = safe_str(sym.Name)
+                            label = "{} : {}".format(fam_name, typ_name) if fam_name and typ_name else (fam_name or typ_name)
+                            if label:
+                                detail_items.add(label)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            data["detailItems"] = sorted(detail_items)
+
+    return data
 
 
 def pick_best_view(doc):
@@ -113,7 +265,7 @@ def pick_best_view(doc):
     return None
 
 
-def export_file_jpg(app, file_path, dest_jpg_path):
+def export_file_jpg_and_json(app, file_path, dest_jpg_path, dest_json_path):
     open_opts = OpenOptions()
     open_opts.Audit = False
     mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(file_path)
@@ -122,6 +274,14 @@ def export_file_jpg(app, file_path, dest_jpg_path):
         view = pick_best_view(doc)
         if view is None:
             return False, "No exportable view found"
+
+        # Always emit companion <stem>.uclassets.json for deep auto-tagging
+        try:
+            meta_obj = extract_sidecar_metadata(doc, view)
+            with open(dest_json_path, 'w') as jf:
+                jf.write(json.dumps(meta_obj, indent=2))
+        except Exception:
+            pass
 
         base_no_ext = os.path.splitext(dest_jpg_path)[0]
         opts = ImageExportOptions()
@@ -159,7 +319,7 @@ def export_file_jpg(app, file_path, dest_jpg_path):
 
 
 if not run_export:
-    OUT = "Set IN[3] (Run) to True to export Harvest-grade JPEG thumbnails."
+    OUT = "Set IN[3] (Run) to True to export Harvest-grade JPEG thumbnails and .uclassets.json sidecars."
 elif not source_folder or not os.path.isdir(source_folder):
     OUT = "Invalid sourceFolder path in IN[0]."
 else:
@@ -184,13 +344,14 @@ else:
             if not os.path.isdir(dest_dir):
                 os.makedirs(dest_dir)
             dest_jpg = os.path.join(dest_dir, stem + ".jpg")
+            dest_json = os.path.join(dest_dir, stem + ".uclassets.json")
 
-            if os.path.exists(dest_jpg) and not overwrite:
+            if os.path.exists(dest_jpg) and os.path.exists(dest_json) and not overwrite:
                 skipped.append(fname)
                 continue
 
             try:
-                ok, msg = export_file_jpg(app, full_src, dest_jpg)
+                ok, msg = export_file_jpg_and_json(app, full_src, dest_jpg, dest_json)
                 if ok:
                     exported.append(msg)
                 else:

@@ -76,6 +76,7 @@ export function applyOp(state: CatalogState, op: CatalogOp): CatalogState {
         groupIds: Array.isArray(ch.groupIds) ? ch.groupIds : [],
         tagOrder: Array.isArray(ch.tagOrder) ? ch.tagOrder : [],
         hiddenTagKeys: Array.isArray(ch.hiddenTagKeys) ? ch.hiddenTagKeys : [],
+        autoTagProfile: ch.autoTagProfile || 'general',
         keyCardConfig: {
           enabled: Boolean(ch.keyCardConfig?.enabled),
           layout: ch.keyCardConfig?.layout === 'banner' ? 'banner' : 'grid',
@@ -193,6 +194,8 @@ export function applyOp(state: CatalogState, op: CatalogOp): CatalogState {
           ...item,
           itemType: item.itemType === 'url' ? 'url' : 'file',
           tags: normalizeTags(item.tags),
+          autoAppliedTags: item.autoAppliedTags ? normalizeTags(item.autoAppliedTags) : undefined,
+          suppressedAutoTags: item.suppressedAutoTags ? normalizeTags(item.suppressedAutoTags) : undefined,
           metadata: item.metadata ?? {},
           createdAt: item.createdAt || ts,
           updatedAt: item.updatedAt || ts,
@@ -247,6 +250,14 @@ export function applyOp(state: CatalogState, op: CatalogOp): CatalogState {
         id: existing.id,
         itemType: (patch.itemType ?? existing.itemType) === 'url' ? 'url' : 'file',
         tags: patch.tags ? normalizeTags(patch.tags) : existing.tags,
+        autoAppliedTags:
+          patch.autoAppliedTags !== undefined
+            ? normalizeTags(patch.autoAppliedTags)
+            : existing.autoAppliedTags,
+        suppressedAutoTags:
+          patch.suppressedAutoTags !== undefined
+            ? normalizeTags(patch.suppressedAutoTags)
+            : existing.suppressedAutoTags,
         metadata: patch.metadata ? { ...existing.metadata, ...patch.metadata } : existing.metadata,
         updatedAt: patch.updatedAt || ts,
       };

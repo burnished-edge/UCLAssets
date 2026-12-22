@@ -12,6 +12,7 @@ export interface SearchQueryOptions {
   onlyFlagged?: boolean;
   onlyBroken?: boolean;
   onlyNeedsThumb?: boolean;
+  onlyNeedsClassification?: boolean;
   sortBy?: SortField;
   sortDir?: SortDirection;
 }
@@ -21,6 +22,37 @@ export class CatalogSearchEngine {
   private itemsById: Record<string, ContentItem> = {};
   private searchableTextById = new Map<string, string>();
   private channelToGroupIds = new Map<string, Set<string>>();
+  private querySynonyms: string[][] = [];
+  private synonymLookup = new Map<string, Set<string>>();
+
+  public setQuerySynonyms(groups: string[][]): void {
+    this.querySynonyms = [];
+    this.synonymLookup.clear();
+    for (const rawGrp of groups ?? []) {
+      if (!Array.isArray(rawGrp)) continue;
+      const cleaned = rawGrp
+        .map((s) => String(s).trim().toLowerCase())
+        .filter(Boolean);
+      if (cleaned.length < 2) continue;
+      this.querySynonyms.push(cleaned);
+      for (const entry of cleaned) {
+        const keys = new Set<string>([entry, entry.replace(/[^a-z0-9]+/g, '')]);
+        for (const k of keys) {
+          if (!k) continue;
+          let set = this.synonymLookup.get(k);
+          if (!set) {
+            set = new Set();
+            this.synonymLookup.set(k, set);
+          }
+          for (const alt of cleaned) set.add(alt);
+        }
+      }
+    }
+  }
+
+  public getQuerySynonyms(): string[][] {
+    return this.querySynonyms;
+  }
 
   public rebuild(catalog: CatalogState): void {
     this.tokenIndex.clear();
@@ -42,6 +74,16 @@ export class CatalogSearchEngine {
         item.metadata.revitType ?? '',
         item.metadata.revitSheetNumber ?? '',
         item.metadata.revitSheetName ?? '',
+        item.metadata.revitCategory ?? '',
+        item.metadata.revitManufacturer ?? '',
+        item.metadata.revitModel ?? '',
+        item.metadata.revitDescription ?? '',
+        item.metadata.revitHostType ?? '',
+        item.metadata.revitAssemblyCode ?? '',
+        item.metadata.revitKeynote ?? '',
+        item.metadata.revitOmniClass ?? '',
+        ...(item.metadata.revitTypes ?? []),
+        item.metadata.extractedText ?? '',
         item.metadata.dwgVersion ?? '',
         item.metadata.skpVersion ?? '',
         item.metadata.rhinoVersion ?? '',
@@ -78,48 +120,85 @@ export class CatalogSearchEngine {
     }
   }
 
+  private getTokenMatchesWithSynonyms(qTok: string, pool: Iterable<string> | null): Set<string> {
+    const variants = new Set<string>([qTok]);
+    const synSet = this.synonymLookup.get(qTok);
+    if (synSet) {
+      for (const alt of synSet) variants.add(alt);
+    }
+
+    const hits = new Set<string>();
+    const addId = (id: string) => {
+      if (pool === null || (pool instanceof Set && pool.has(id))) {
+        hits.add(id);
+      } else if (!(pool instanceof Set)) {
+        hits.add(id);
+      }
+    };
+
+    for (const v of variants) {
+      const vClean = v.trim().toLowerCase();
+      if (!vClean) continue;
+      const vTokens = tokenize(vClean);
+      if (vTokens.length === 1) {
+        const direct = this.tokenIndex.get(vTokens[0]);
+        if (direct && direct.size > 0) {
+          for (const id of direct) addId(id);
+        } else {
+          // Substring fallback (e.g. "SD0171" or short acronyms)
+          const iter = pool ?? Object.keys(this.itemsById);
+          for (const id of iter) {
+            const hay = this.searchableTextById.get(id);
+            if (hay && hay.includes(vTokens[0])) hits.add(id);
+          }
+        }
+      } else if (vTokens.length > 1) {
+        const iter = pool ?? Object.keys(this.itemsById);
+        for (const id of iter) {
+          const hay = this.searchableTextById.get(id);
+          if (hay && hay.includes(vClean)) hits.add(id);
+        }
+      }
+    }
+
+    // If pool wasn't null and we iterated an array fallback, keep strictly within pool
+    if (pool instanceof Set) {
+      for (const id of Array.from(hits)) {
+        if (!pool.has(id)) hits.delete(id);
+      }
+    }
+    return hits;
+  }
+
   public search(opts: SearchQueryOptions): ContentItem[] {
     let candidateIds: Set<string> | null = null;
     const rawQuery = (opts.query ?? '').trim().toLowerCase();
 
     if (rawQuery) {
-      const qTokens = tokenize(rawQuery);
-      for (const qTok of qTokens) {
-        const directHits = this.tokenIndex.get(qTok);
-        if (directHits && directHits.size > 0) {
-          if (candidateIds === null) {
-            candidateIds = new Set(directHits);
-          } else {
-            const next = new Set<string>();
-            for (const id of candidateIds) {
-              if (directHits.has(id)) next.add(id);
-            }
-            candidateIds = next;
-          }
+      const qTerms = rawQuery.split(/\s+/).filter(Boolean);
+      for (const rawTerm of qTerms) {
+        const normNoPunct = rawTerm.replace(/[^a-z0-9]+/g, '');
+        const hasSyn = this.synonymLookup.has(rawTerm) || this.synonymLookup.has(normNoPunct);
+        if (hasSyn) {
+          const lookupKey = this.synonymLookup.has(rawTerm) ? rawTerm : normNoPunct;
+          candidateIds = this.getTokenMatchesWithSynonyms(lookupKey, candidateIds);
         } else {
-          // Substring fallback (e.g. searching "SD0171" or ".rvt" mid-token)
-          const subHits = new Set<string>();
-          const pool = candidateIds ?? Object.keys(this.itemsById);
-          for (const id of pool) {
-            const hay = this.searchableTextById.get(id);
-            if (hay && hay.includes(qTok)) subHits.add(id);
+          const subTokens = tokenize(rawTerm);
+          for (const qTok of subTokens) {
+            candidateIds = this.getTokenMatchesWithSynonyms(qTok, candidateIds);
+            if (candidateIds.size === 0) break;
           }
-          candidateIds = subHits;
-        }
-        if (candidateIds.size === 0) break;
-      }
-
-      // Also ensure exact multi-word/punctuation substring tokens match
-      if (candidateIds && candidateIds.size > 0 && rawQuery.length >= 2) {
-        const terms = rawQuery.split(/\s+/).filter(Boolean);
-        if (terms.some((t) => /[^a-z0-9]/.test(t))) {
-          const verified = new Set<string>();
-          for (const id of candidateIds) {
-            const hay = this.searchableTextById.get(id) ?? '';
-            if (terms.every((t) => hay.includes(t))) verified.add(id);
+          // Preserve exact punctuation check for literal non-synonym terms like "A5.02" or ".rvt"
+          if (candidateIds && candidateIds.size > 0 && /[^a-z0-9]/.test(rawTerm)) {
+            const verified = new Set<string>();
+            for (const id of candidateIds) {
+              const hay = this.searchableTextById.get(id) ?? '';
+              if (hay.includes(rawTerm)) verified.add(id);
+            }
+            candidateIds = verified;
           }
-          candidateIds = verified;
         }
+        if (candidateIds && candidateIds.size === 0) break;
       }
     }
 
@@ -141,6 +220,7 @@ export class CatalogSearchEngine {
       if (opts.onlyFlagged && !item.isFlagged) continue;
       if (opts.onlyBroken && item.status !== 'broken_path') continue;
       if (opts.onlyNeedsThumb && item.thumbnailId !== null && !item.thumbnailNeedsReview) continue;
+      if (opts.onlyNeedsClassification && !item.metadata.needsClassification) continue;
 
       let passesTags = true;
       for (const [key, requiredVals] of activeFilterEntries) {

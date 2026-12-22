@@ -75,6 +75,9 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       '/api/compact',
       '/api/backup/export',
       '/api/backup/import',
+      '/api/taxonomy',
+      '/retag',
+      '/extracted-text',
     ];
 
     for (const route of requiredRoutes) {
@@ -94,10 +97,28 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     const startPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'Start-UCLAssets.ps1'), 'utf8');
     expect(startPs1).toContain('running.json');
     expect(startPs1).toContain('ClosingRequestedUtc');
+    expect(startPs1).toContain('AecTaxonomy.ps1');
 
     const aecParsers = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'AecParsers.ps1'), 'utf8');
     expect(aecParsers).toContain('Array]::IndexOf');
     expect(aecParsers).toContain('Buffer]::BlockCopy');
+    expect(aecParsers).toContain('Invoke-WindowsOcrOnImage');
+    expect(aecParsers).toContain('Parse-TypeCatalogTxt');
+    expect(aecParsers).toContain('Parse-DynamoSidecarJson');
+
+    const aecTax = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'AecTaxonomy.ps1'), 'utf8');
+    expect(aecTax).toContain('Get-AecTaxonomy');
+    expect(aecTax).toContain('Save-AecTaxonomyOverride');
+    expect(aecTax).toContain('Reset-AecTaxonomyOverride');
+    expect(aecTax).toContain('Invoke-TaxonomyAutoTagging');
+    expect(aecTax).toContain('Merge-AutoTagsWithSuppression');
+
+    const psIndexer = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'IndexerAndStream.ps1'), 'utf8');
+    expect(psIndexer).toContain('.uclassets.json');
+    expect(psIndexer).toContain('Test-IsRevitTypeCatalogTxt');
+    expect(psIndexer).toContain('Merge-AutoTagsWithSuppression');
+
+    expect(fs.existsSync(path.join(ROOT, 'data', 'aec-taxonomy.default.json'))).toBe(true);
 
     expect(fs.existsSync(path.join(ROOT, 'UCLAssets.vbs'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'UCLAssets.cmd'))).toBe(true);

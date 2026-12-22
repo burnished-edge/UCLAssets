@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "ignorePhrases": [
+    "refer to",
+    "see detail",
+    "see structural",
+    "see arch",
+    "by others",
+    "n.i.c.",
+    "not in contract",
+    "not used"
+  ],
+  "materialStoplist": [
+    "default",
+    "by category",
+    "generic",
+    "material",
+    "none",
+    "varies",
+    "tbd"
+  ],
+  "querySynonyms": [
+    ["plaster", "stucco", "portland cement"],
+    ["gypsum", "gwb", "gyp bd", "drywall", "sheetrock"],
+    ["waterproofing", "wp", "w.p.", "dampproofing", "membrane"],
+    ["eifs", "exterior insulation", "dryvit"],
+    ["cmu", "concrete masonry", "block", "masonry"],
+    ["aluminum", "aluminium", "alum"]
+  ],
+  "materials": [
+    {
+      "canonical": "Plaster / Stucco",
+      "aliases": ["plaster", "stucco", "portland cement", "metal lath", "scratch coat", "brown coat"],
+      "excludePhrases": ["plaster ring"]
+    },
+    {
+      "canonical": "Tile",
+      "aliases": ["ceramic tile", "porcelain tile", "quarry tile", "thin-set", "thinset", "mortar bed", "grout", "\\btile\\b"]
+    },
+    {
+      "canonical": "EIFS",
+      "aliases": ["\\beifs\\b", "exterior insulation", "finish system", "dryvit", "sto therm"]
+    },
+    {
+      "canonical": "Concrete",
+      "aliases": ["concrete", "\\bconc\\.?\\b", "cast-in-place", "\\bcip\\b", "precast", "topping slab"]
+    },
+    {
+      "canonical": "CMU / Masonry",
+      "aliases": ["\\bcmu\\b", "concrete masonry", "brick", "masonry", "veneer tie"]
+    },
+    {
+      "canonical": "Gypsum Board",
+      "aliases": ["gypsum", "\\bgwb\\b", "gyp\\.?\\s*bd\\.?", "drywall", "densglass", "sheathing"]
+    },
+    {
+      "canonical": "Metal Panel / Sheet Metal",
+      "aliases": ["metal panel", "acm", "mcm", "corrugated metal", "standing seam", "aluminum", "stainless steel", "galvanized", "copper", "zinc"]
+    },
+    {
+      "canonical": "Wood / Framing",
+      "aliases": ["plywood", "\\bosb\\b", "blocking", "wood stud", "timber", "hardwood", "cedar", "lumber"]
+    },
+    {
+      "canonical": "Glass / Glazing",
+      "aliases": ["glazing", "insulated glass", "\\bigu\\b", "tempered glass", "curtain wall", "storefront"]
+    },
+    {
+      "canonical": "Stone / Terrazzo",
+      "aliases": ["granite", "limestone", "marble", "terrazzo", "quartz", "slate", "cast stone"]
+    }
+  ],
+  "systems": [
+    {
+      "canonical": "Waterproofing",
+      "aliases": ["waterproofing", "\\bw\\.?p\\.?\\b", "fluid-applied", "fluid applied", "sheet membrane", "bituminous", "epdm", "\\btpo\\b", "pvc membrane", "vapor barrier", "air barrier", "\\bwrb\\b", "weather resistive", "dampproofing", "flashing", "weep screed"]
+    },
+    {
+      "canonical": "Fire-Rated / Firestopping",
+      "aliases": ["firestop", "fire-stop", "fire rated", "fire-rated", "ul design", "safing", "intumescent", "1-hr", "2-hr", "1 hr", "2 hr", "90 min"]
+    },
+    {
+      "canonical": "Thermal / Insulation",
+      "aliases": ["rigid insulation", "mineral wool", "batt insulation", "spray foam", "thermal break", "xps", "eps", "polyiso"]
+    },
+    {
+      "canonical": "Acoustic",
+      "aliases": ["acoustic", "\\bstc\\b", "sound attenuation", "resilient channel", "sound sealant"]
+    },
+    {
+      "canonical": "Expansion / Control Joint",
+      "aliases": ["expansion joint", "control joint", "seismic joint", "movement joint", "backer rod"]
+    }
+  ],
+  "conditions": [
+    {
+      "canonical": "Roof / Parapet",
+      "aliases": ["parapet", "coping", "roof edge", "cant strip", "scupper", "roof drain"]
+    },
+    {
+      "canonical": "Window / Opening",
+      "aliases": ["window sill", "window head", "window jamb", "sill pan", "lintel", "drip edge", "storefront"]
+    },
+    {
+      "canonical": "Base / Curb / Threshold",
+      "aliases": ["base flashing", "curb", "threshold", "sill plate", "slab edge", "foundation", "grade"]
+    },
+    {
+      "canonical": "Wall-to-Floor / Ceiling",
+      "aliases": ["head of wall", "bottom of wall", "slab edge", "soffit", "ceiling transition"]
+    },
+    {
+      "canonical": "Penetration",
+      "aliases": ["penetration", "pipe boot", "pitch pocket", "sleeve", "conduit"]
+    }
+  ],
+  "attributes": [
+    {
+      "canonical": "ADA / Accessible",
+      "aliases": ["\\bada\\b", "accessible", "barrier-free", "grab bar"]
+    },
+    {
+      "canonical": "Fire-Rated",
+      "aliases": ["fire-rated", "fire rated", "90 min", "60 min", "45 min", "20 min", "2-hr", "1-hr"]
+    }
+  ],
+  "vendors": [
+    {
+      "canonical": "Schlüter-Systems",
+      "aliases": ["schluter", "schlüter", "schluter.com", "kerdi", "ditra", "rondec", "jolly", "schiene"]
+    },
+    {
+      "canonical": "Henry Company",
+      "aliases": ["henry company", "henry.com", "blueskin", "air-bloc", "bakor"]
+    },
+    {
+      "canonical": "Carlisle SynTec",
+      "aliases": ["carlisle", "syntec", "sure-weld", "sure-seal", "carlislesyntec", "\\bccw\\b"]
+    },
+    {
+      "canonical": "Tremco",
+      "aliases": ["tremco", "exoair", "vulkem", "dural", "tremcosealants"]
+    },
+    {
+      "canonical": "GCP / Grace",
+      "aliases": ["gcpat", "w.r. grace", "grace construction", "bituthene", "perm-a-barrier", "ice & water shield"]
+    },
+    {
+      "canonical": "Soprema",
+      "aliases": ["soprema", "sopraseal", "colphene", "elastophene"]
+    },
+    {
+      "canonical": "Laticrete",
+      "aliases": ["laticrete", "hydro ban", "hydroban", "spectralock"]
+    },
+    {
+      "canonical": "MAPEI",
+      "aliases": ["mapei", "mapelastic", "aquadefense"]
+    },
+    {
+      "canonical": "Sika",
+      "aliases": ["\\bsika\\b", "sikaflex", "sarnafil", "sikaplan"]
+    },
+    {
+      "canonical": "W.R. Meadows",
+      "aliases": ["w.r. meadows", "wrmeadows", "air-shield", "mel-rol", "sealtight"]
+    },
+    {
+      "canonical": "Kawneer",
+      "aliases": ["kawneer", "trifab", "1600ut", "1600 wall"]
+    },
+    {
+      "canonical": "YKK AP",
+      "aliases": ["ykk ap", "ykkap", "yes 45"]
+    },
+    {
+      "canonical": "USG",
+      "aliases": ["\\busg\\b", "sheetrock", "durock", "securock"]
+    },
+    {
+      "canonical": "Georgia-Pacific",
+      "aliases": ["georgia-pacific", "densglass", "densshield", "densarmor"]
+    },
+    {
+      "canonical": "Dryvit",
+      "aliases": ["dryvit", "outsulation"]
+    },
+    {
+      "canonical": "Sto Corp",
+      "aliases": ["stocorp", "sto corp", "stotherm", "stoguard"]
+    },
+    {
+      "canonical": "James Hardie",
+      "aliases": ["james hardie", "hardieplank", "hardiepanel", "hardiebacker"]
+    },
+    {
+      "canonical": "Armstrong",
+      "aliases": ["armstrong ceilings", "armstrongworldindustries", "optima", "ultima"]
+    }
+  ]
+}

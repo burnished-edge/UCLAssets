@@ -11,6 +11,7 @@ import type {
   ScanOptions,
   ScanResult,
 } from '../../src/types/catalog.js';
+import { applyAutoTagsWithSuppression, loadTaxonomy } from '../parsers/aecTaxonomy.js';
 import { extractMetadataAndThumbnail } from '../parsers/metadataExtractor.js';
 import type { CatalogStore } from '../store/catalogStore.js';
 import { normalizeTags } from '../store/stateReducer.js';
@@ -68,6 +69,25 @@ function shouldIncludeFile(
   }
 
   return true;
+}
+
+function isRevitTypeCatalogTxt(fullPath: string): boolean {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(fullPath, 'r');
+    const buf = Buffer.alloc(1024);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead <= 0) return false;
+    const head = buf.subarray(0, bytesRead).toString('utf8').replace(/^\uFEFF/, '');
+    const firstLine = head.split(/\r?\n/)[0] ?? '';
+    return firstLine.includes('##');
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
 }
 
 export function discoverIndexableFiles(options: {
@@ -128,13 +148,18 @@ export function discoverIndexableFiles(options: {
 
       const isCatalogRoot = fs.existsSync(path.join(curDir, 'catalog.meta.json'));
 
-      // Track primary AEC stems in this folder to avoid indexing companion sidecar images as duplicate cards
+      // Track primary AEC stems in this folder to avoid indexing companion sidecar images / type catalogs as duplicate cards
       const aecStemsInDir = new Set<string>();
+      const rfaStemsInDir = new Set<string>();
       for (const ent of dirEntries) {
         if (!ent.isFile()) continue;
         const ext = path.extname(ent.name).toLowerCase();
+        const stLow = path.basename(ent.name, path.extname(ent.name)).toLowerCase();
         if (AEC_PRIMARY_EXTS.has(ext)) {
-          aecStemsInDir.add(path.basename(ent.name, path.extname(ent.name)).toLowerCase());
+          aecStemsInDir.add(stLow);
+        }
+        if (ext === '.rfa') {
+          rfaStemsInDir.add(stLow);
         }
       }
 
@@ -149,6 +174,7 @@ export function discoverIndexableFiles(options: {
           subfolderCount += 1;
           queue.push({ dir: full, segs: [...segs, ent.name] });
         } else if (ent.isFile()) {
+          if (low.endsWith('.uclassets.json')) continue;
           if (isCatalogRoot && (low === 'catalog.meta.json' || low === 'snapshot.json')) continue;
           if (REVIT_BACKUP_RE.test(ent.name)) {
             skippedBackups += 1;
@@ -157,6 +183,9 @@ export function discoverIndexableFiles(options: {
           const ext = path.extname(ent.name).toLowerCase();
           const stem = path.basename(ent.name, path.extname(ent.name)).toLowerCase();
           if (SIDECAR_IMAGE_EXTS.has(ext) && aecStemsInDir.has(stem)) {
+            continue;
+          }
+          if (ext === '.txt' && rfaStemsInDir.has(stem) && isRevitTypeCatalogTxt(full)) {
             continue;
           }
           const rel = segs.length > 0 ? `${segs.join('/')}/${ent.name}` : ent.name;
@@ -221,6 +250,10 @@ export async function indexPathsIntoChannel(
     throw new Error(`Channel not found: ${options.channelId}`);
   }
 
+  const channel = state.channels[options.channelId];
+  const channelProfile = channel.autoTagProfile ?? 'general';
+  const { taxonomy: activeTaxonomy } = loadTaxonomy(store.getStatus().catalogPath);
+
   const mode: FolderTagMode = options.folderTagMode ?? 'folder_key';
   const depthMap = options.depthKeyMap ?? [];
   const skipDuplicates = options.skipDuplicates !== false;
@@ -269,13 +302,25 @@ export async function indexPathsIntoChannel(
       continue;
     }
 
-    const extracted = await extractMetadataAndThumbnail(cand.filePath, store);
+    const extracted = await extractMetadataAndThumbnail(cand.filePath, store, {
+      profile: channelProfile,
+      taxonomy: activeTaxonomy,
+      folderSegments: cand.relSegments,
+      existingMeta: existing?.metadata,
+    });
     const folderTags = buildFolderTags(cand.relSegments, mode, depthMap);
     const ext = path.extname(cand.filePath).replace(/^\./, '').toLowerCase();
     const displayName = path.basename(cand.filePath, path.extname(cand.filePath));
+    const freshAutoTags = mergeTagMaps(folderTags, extracted.autoTags);
 
     if (existing) {
-      const mergedTags = mergeTagMaps(existing.tags, folderTags, extracted.autoTags, options.staticTags);
+      const manualBase = mergeTagMaps(existing.tags, options.staticTags);
+      const { mergedTags, appliedAutoTags } = applyAutoTagsWithSuppression(
+        manualBase,
+        existing.autoAppliedTags,
+        existing.suppressedAutoTags,
+        freshAutoTags
+      );
       const nextItem: ContentItem = {
         ...existing,
         fileSize: st.size,
@@ -286,13 +331,20 @@ export async function indexPathsIntoChannel(
         thumbnailNeedsReview:
           existing.thumbnailSource === 'custom' ? false : extracted.thumbnailNeedsReview,
         tags: mergedTags,
+        autoAppliedTags: appliedAutoTags,
+        suppressedAutoTags: existing.suppressedAutoTags,
         metadata: { ...existing.metadata, ...extracted.metadata },
         updatedAt: now,
       };
       toUpsert.push(nextItem);
       updated += 1;
     } else {
-      const tags = mergeTagMaps(folderTags, extracted.autoTags, options.staticTags);
+      const { mergedTags, appliedAutoTags } = applyAutoTagsWithSuppression(
+        options.staticTags,
+        undefined,
+        undefined,
+        freshAutoTags
+      );
       const item: ContentItem = {
         id: uuidv4(),
         channelId: options.channelId,
@@ -307,7 +359,8 @@ export async function indexPathsIntoChannel(
         thumbnailNeedsReview: extracted.thumbnailNeedsReview,
         status: 'valid',
         isFlagged: false,
-        tags,
+        tags: mergedTags,
+        autoAppliedTags: appliedAutoTags,
         metadata: extracted.metadata,
         createdAt: now,
         updatedAt: now,

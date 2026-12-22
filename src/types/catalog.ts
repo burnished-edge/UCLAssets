@@ -24,6 +24,41 @@ export interface KeyCardConfig {
   valueOverrides: Record<string, Record<string, KeyCardValueOverride>>;
 }
 
+export type AutoTagProfile =
+  | 'general'
+  | 'details'
+  | 'families'
+  | 'materials_hatches'
+  | 'documents'
+  | 'off';
+
+export type ExtractedTextSource =
+  | 'dynamo_sidecar'
+  | 'part_atom'
+  | 'type_catalog'
+  | 'pdf_text'
+  | 'dxf_text'
+  | 'windows_ocr'
+  | 'filename';
+
+export interface AecTaxonomyRule {
+  canonical: string;
+  aliases: string[];
+  excludePhrases?: string[];
+}
+
+export interface AecTaxonomyConfig {
+  version: number;
+  ignorePhrases: string[];
+  materialStoplist: string[];
+  querySynonyms: string[][];
+  materials: AecTaxonomyRule[];
+  systems: AecTaxonomyRule[];
+  conditions: AecTaxonomyRule[];
+  attributes: AecTaxonomyRule[];
+  vendors: AecTaxonomyRule[];
+}
+
 export interface Channel {
   id: string;
   title: string;
@@ -34,6 +69,7 @@ export interface Channel {
   keyCardConfig: KeyCardConfig;
   tagOrder: string[];
   hiddenTagKeys: string[];
+  autoTagProfile?: AutoTagProfile;
   createdAt: string;
   updatedAt: string;
 }
@@ -50,12 +86,21 @@ export interface ContentMetadata {
   revitBuild?: string;
   revitFamily?: string;
   revitType?: string;
+  revitTypes?: string[];
   revitCategory?: string;
   revitClassification?: string;
   revitSheetNumber?: string;
   revitSheetName?: string;
   revitDetailNumber?: string;
   revitDesignDimension?: '2d' | '3d';
+  revitManufacturer?: string;
+  revitModel?: string;
+  revitDescription?: string;
+  revitAssemblyCode?: string;
+  revitKeynote?: string;
+  revitOmniClass?: string;
+  revitHostType?: string;
+  revitUrl?: string;
   worksharing?: string;
   dwgVersion?: string;
   dwgCode?: string;
@@ -78,6 +123,10 @@ export interface ContentMetadata {
   imageHeight?: number;
   colorMode?: string;
   formatVersion?: string;
+  extractedText?: string;
+  extractedTextSource?: ExtractedTextSource;
+  extractedTextSignature?: string;
+  needsClassification?: boolean;
   extra?: Record<string, string>;
 }
 
@@ -96,6 +145,8 @@ export interface ContentItem {
   status: ItemStatus;
   isFlagged: boolean;
   tags: Record<string, string[]>;
+  autoAppliedTags?: Record<string, string[]>;
+  suppressedAutoTags?: Record<string, string[]>;
   metadata: ContentMetadata;
   createdAt: string;
   updatedAt: string;

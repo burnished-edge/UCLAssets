@@ -3,11 +3,23 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import type {
+  AecTaxonomyConfig,
   CatalogOpType,
+  ContentItem,
+  ExtractedTextSource,
   Palette,
   ScanOptions,
   ThumbnailSource,
 } from '../../src/types/catalog.js';
+import {
+  applyAutoTagsWithSuppression,
+  computeTaxonomyAutoTags,
+  loadDefaultTaxonomy,
+  loadTaxonomy,
+  resetTaxonomyOverride,
+  saveTaxonomyOverride,
+  validateTaxonomy,
+} from '../parsers/aecTaxonomy.js';
 import {
   applyBulkPathReplace,
   discoverIndexableFiles,
@@ -857,6 +869,269 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           content: resPat.content,
           warnings: [...warnings, ...resPat.warnings],
           count: resPat.patternCount,
+        });
+        return;
+      }
+
+      // --- AEC Auto-Tag Taxonomy & Deep Search Endpoints ---
+      const TAXONOMY_TAG_KEYS = new Set([
+        'material / finish',
+        'system',
+        'condition',
+        'manufacturer',
+        'revit category',
+        'host / placement',
+        'attributes',
+      ]);
+      const MANAGED_AUTO_KEYS = new Set([
+        ...TAXONOMY_TAG_KEYS,
+        'file type',
+        'revit version',
+        'revit family',
+        'revit type',
+        'classification',
+        'sheet number',
+        'autocad version',
+        'sketchup version',
+        'rhino version',
+        'pattern type',
+        'pattern units',
+        'multi-pattern',
+        'format',
+      ]);
+
+      if (pathname === '/api/taxonomy' && method === 'GET') {
+        const result = loadTaxonomy(ctx.store.getStatus().catalogPath);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === '/api/taxonomy' && method === 'PUT') {
+        if (ctx.store.getStatus().readOnly) {
+          throw new ReadOnlyCatalogError('Catalog is read-only; cannot update taxonomy.');
+        }
+        const catalogPath = ctx.store.getStatus().catalogPath;
+        if (!catalogPath) {
+          sendJson(res, 400, { error: 'No shared catalog connected.' });
+          return;
+        }
+        const body = await readJsonBody<{ reset?: boolean; taxonomy?: AecTaxonomyConfig } & Record<string, unknown>>(req);
+        if (body.reset) {
+          resetTaxonomyOverride(catalogPath);
+          const taxonomy = loadDefaultTaxonomy();
+          sendJson(res, 200, { ok: true, taxonomy, isOverride: false });
+          return;
+        }
+        try {
+          const candidate = validateTaxonomy(body.taxonomy ?? body);
+          const taxonomy = saveTaxonomyOverride(catalogPath, candidate);
+          sendJson(res, 200, { ok: true, taxonomy, isOverride: true });
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      const retagMatch = pathname.match(/^\/api\/channels\/([^/]+)\/retag$/);
+      if (retagMatch && method === 'POST') {
+        if (ctx.store.getStatus().readOnly) {
+          throw new ReadOnlyCatalogError('Catalog is read-only; cannot re-run auto-tagging.');
+        }
+        const channelId = decodeURIComponent(retagMatch[1]);
+        const body = await readJsonBody<{ runOcr?: boolean }>(req);
+        ctx.store.sync();
+        const state = ctx.store.getState();
+        const channel = state.channels[channelId];
+        if (!channel) {
+          sendJson(res, 404, { error: `Channel not found: ${channelId}` });
+          return;
+        }
+        const profile = channel.autoTagProfile ?? 'general';
+        const { taxonomy } = loadTaxonomy(ctx.store.getStatus().catalogPath);
+        const now = new Date().toISOString();
+        const toUpsert: ContentItem[] = [];
+        let tagsAdded = 0;
+        let needsClassificationCount = 0;
+
+        for (const item of Object.values(state.items)) {
+          if (item.channelId !== channelId || item.itemType !== 'file') continue;
+          const dirName = path.basename(path.dirname(item.filePath));
+          const folderSegments = item.tags.Folder?.length ? item.tags.Folder : (dirName ? [dirName] : []);
+
+          let freshMeta = { ...item.metadata };
+          let freshAutoTags: Record<string, string[]> = {};
+
+          if (fs.existsSync(item.filePath)) {
+            const extracted = await extractMetadataAndThumbnail(item.filePath, ctx.store, {
+              profile,
+              taxonomy,
+              folderSegments,
+              existingMeta: item.metadata,
+              runOcr: Boolean(body.runOcr),
+            });
+            freshMeta = { ...item.metadata, ...extracted.metadata };
+            freshAutoTags = extracted.autoTags;
+          } else {
+            const taxOut = computeTaxonomyAutoTags({
+              filePath: item.filePath,
+              displayName: item.displayName,
+              fileExtension: item.fileExtension,
+              folderSegments,
+              metadata: freshMeta,
+              profile,
+              taxonomy,
+            });
+            freshMeta.needsClassification = taxOut.needsClassification;
+            freshAutoTags = taxOut.taxonomyTags;
+          }
+
+          if (freshMeta.needsClassification) needsClassificationCount += 1;
+
+          // Scope replacement strictly to managed auto-tag keys so Folder/depth_map and manual tags remain untouched
+          const prevManagedAuto: Record<string, string[]> = {};
+          const keptUnmanagedAuto: Record<string, string[]> = {};
+          for (const [k, vals] of Object.entries(item.autoAppliedTags ?? {})) {
+            if (MANAGED_AUTO_KEYS.has(k.toLowerCase())) {
+              prevManagedAuto[k] = vals;
+            } else {
+              keptUnmanagedAuto[k] = vals;
+            }
+          }
+
+          const { mergedTags, appliedAutoTags } = applyAutoTagsWithSuppression(
+            item.tags,
+            prevManagedAuto,
+            item.suppressedAutoTags,
+            freshAutoTags
+          );
+
+          const nextAutoApplied: Record<string, string[]> = { ...keptUnmanagedAuto, ...appliedAutoTags };
+
+          // Count newly added tag values
+          for (const [k, vals] of Object.entries(mergedTags)) {
+            const prevLow = new Set((item.tags[k] ?? []).map((v) => v.toLowerCase()));
+            for (const v of vals) {
+              if (!prevLow.has(v.toLowerCase())) tagsAdded += 1;
+            }
+          }
+
+          toUpsert.push({
+            ...item,
+            tags: mergedTags,
+            autoAppliedTags: nextAutoApplied,
+            metadata: freshMeta,
+            updatedAt: now,
+          });
+        }
+
+        for (let i = 0; i < toUpsert.length; i += 250) {
+          ctx.store.appendOp('ITEMS_UPSERT', { items: toUpsert.slice(i, i + 250) });
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          itemsUpdated: toUpsert.length,
+          tagsAdded,
+          needsClassificationCount,
+          ocrScanned: 0,
+          status: ctx.store.getStatus(),
+          catalog: ctx.store.getState(),
+        });
+        return;
+      }
+
+      const extractedTextMatch = pathname.match(/^\/api\/items\/([^/]+)\/extracted-text$/);
+      if (extractedTextMatch && method === 'POST') {
+        if (ctx.store.getStatus().readOnly) {
+          throw new ReadOnlyCatalogError('Catalog is read-only; cannot save extracted text.');
+        }
+        const itemId = decodeURIComponent(extractedTextMatch[1]);
+        const body = await readJsonBody<{
+          text?: string;
+          source?: ExtractedTextSource;
+          signature?: string;
+          force?: boolean;
+        }>(req);
+        ctx.store.sync();
+        const state = ctx.store.getState();
+        const item = state.items[itemId];
+        if (!item) {
+          sendJson(res, 404, { error: `Item not found: ${itemId}` });
+          return;
+        }
+        // Preserve Tier 1 Dynamo sidecar text unless explicitly forced
+        if (item.metadata.extractedTextSource === 'dynamo_sidecar' && !body.force) {
+          sendJson(res, 200, {
+            ok: true,
+            skipped: true,
+            item,
+            status: ctx.store.getStatus(),
+            catalog: state,
+          });
+          return;
+        }
+
+        const rawText = String(body.text ?? '').trim();
+        const capped = rawText.length > 16384 ? rawText.slice(0, 16384) : rawText;
+        const source: ExtractedTextSource = body.source ?? 'pdf_text';
+        const signature = body.signature ?? `${item.fileSize}:${item.fileModifiedAt}`;
+        const nextMeta = {
+          ...item.metadata,
+          extractedText: capped,
+          extractedTextSource: source,
+          extractedTextSignature: signature,
+        };
+
+        const channel = state.channels[item.channelId];
+        const profile = channel?.autoTagProfile ?? 'general';
+        const { taxonomy } = loadTaxonomy(ctx.store.getStatus().catalogPath);
+        const dirName = path.basename(path.dirname(item.filePath || ''));
+        const folderSegments = item.tags.Folder?.length ? item.tags.Folder : (dirName ? [dirName] : []);
+
+        const taxOut = computeTaxonomyAutoTags({
+          filePath: item.filePath,
+          displayName: item.displayName,
+          fileExtension: item.fileExtension,
+          folderSegments,
+          metadata: nextMeta,
+          profile,
+          taxonomy,
+        });
+        nextMeta.needsClassification = taxOut.needsClassification;
+
+        const prevTaxAuto: Record<string, string[]> = {};
+        const keptAuto: Record<string, string[]> = {};
+        for (const [k, vals] of Object.entries(item.autoAppliedTags ?? {})) {
+          if (TAXONOMY_TAG_KEYS.has(k.toLowerCase())) {
+            prevTaxAuto[k] = vals;
+          } else {
+            keptAuto[k] = vals;
+          }
+        }
+
+        const { mergedTags, appliedAutoTags } = applyAutoTagsWithSuppression(
+          item.tags,
+          prevTaxAuto,
+          item.suppressedAutoTags,
+          taxOut.taxonomyTags
+        );
+        const nextAutoApplied = { ...keptAuto, ...appliedAutoTags };
+
+        ctx.store.appendOp('ITEM_PATCH', {
+          itemId: item.id,
+          patch: {
+            metadata: nextMeta,
+            tags: mergedTags,
+            autoAppliedTags: nextAutoApplied,
+          },
+        });
+
+        const updatedState = ctx.store.getState();
+        sendJson(res, 200, {
+          ok: true,
+          item: updatedState.items[item.id],
+          status: ctx.store.getStatus(),
+          catalog: updatedState,
         });
         return;
       }

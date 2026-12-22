@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ContentMetadata, ThumbnailSource } from '../../src/types/catalog.js';
+import type {
+  AecTaxonomyConfig,
+  AutoTagProfile,
+  ContentMetadata,
+  ThumbnailSource,
+} from '../../src/types/catalog.js';
 import type { CatalogStore } from '../store/catalogStore.js';
+import { computeTaxonomyAutoTags, loadDefaultTaxonomy } from './aecTaxonomy.js';
 import {
   parseDwfFile,
   parseDxfFile,
@@ -13,7 +19,11 @@ import {
 import { parseDwgFile } from './dwgParser.js';
 import { extractOfficeThumbnail } from './officeParser.js';
 import { parseBhxFile, parsePatFile } from './patParser.js';
-import { parseRevitFile } from './revitParser.js';
+import {
+  parseDynamoSidecarJson,
+  parseRevitFile,
+  parseTypeCatalogTxt,
+} from './revitParser.js';
 import { parseRhinoFile } from './rhinoParser.js';
 import { parseSkpFile } from './skpParser.js';
 import { rasterizeToJpeg } from '../services/thumbnailService.js';
@@ -24,6 +34,14 @@ const NATIVE_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.jpe', '.png', '.webp', '.t
 const REVIT_EXTS = new Set(['rvt', 'rfa', 'rte', 'rft']);
 const OFFICE_EXTS = new Set(['docx', 'xlsx', 'pptx']);
 const OLE_PREVIEW_EXTS = new Set(['max', 'dgn', 'cel']);
+
+export interface ExtractOptions {
+  profile?: AutoTagProfile;
+  taxonomy?: AecTaxonomyConfig;
+  folderSegments?: string[];
+  existingMeta?: ContentMetadata;
+  runOcr?: boolean;
+}
 
 export interface ExtractedAssetInfo {
   metadata: ContentMetadata;
@@ -72,11 +90,22 @@ export function findSidecarFiles(filePath: string): { imageSidecar?: string; pdf
 
 export async function extractMetadataAndThumbnail(
   filePath: string,
-  store: CatalogStore
+  store: CatalogStore,
+  options?: ExtractOptions
 ): Promise<ExtractedAssetInfo> {
   const ext = path.extname(filePath).replace(/^\./, '').toLowerCase();
+  const displayName = path.basename(filePath, path.extname(filePath));
   let metadata: ContentMetadata = {};
   let embeddedPreview: Buffer | null = null;
+  let extraMaterials: string[] = [];
+
+  let baseSig = '';
+  try {
+    const st = fs.statSync(filePath);
+    baseSig = `${st.size}:${st.mtime.toISOString()}`;
+  } catch {
+    baseSig = '';
+  }
 
   // 1. Format-specific metadata + embedded preview extraction
   try {
@@ -84,6 +113,29 @@ export async function extractMetadataAndThumbnail(
       const res = parseRevitFile(filePath);
       metadata = { ...metadata, ...res.metadata };
       embeddedPreview = res.previewImageBuffer;
+      if (res.extraMaterials && res.extraMaterials.length > 0) {
+        extraMaterials.push(...res.extraMaterials);
+      }
+
+      // Check optional <stem>.txt Type Catalog sidecar for .rfa
+      if (ext === 'rfa') {
+        const tc = parseTypeCatalogTxt(filePath);
+        if (tc) {
+          if (tc.manufacturer && !metadata.revitManufacturer) metadata.revitManufacturer = tc.manufacturer;
+          if (tc.model && !metadata.revitModel) metadata.revitModel = tc.model;
+          if (tc.description && !metadata.revitDescription) metadata.revitDescription = tc.description;
+          if (tc.revitTypes.length > 0) {
+            metadata.revitTypes = Array.from(new Set([...(metadata.revitTypes ?? []), ...tc.revitTypes]));
+          }
+          if (tc.materials.length > 0) extraMaterials.push(...tc.materials);
+          const combinedText = [metadata.extractedText, tc.extractedText].filter(Boolean).join('\n').slice(0, 16384);
+          if (combinedText) {
+            metadata.extractedText = combinedText;
+            metadata.extractedTextSource = metadata.extractedTextSource ?? 'type_catalog';
+          }
+          if (tc.mtimeMs) baseSig = `${baseSig}|tc:${Math.round(tc.mtimeMs)}`;
+        }
+      }
     } else if (ext === 'dwg') {
       const res = parseDwgFile(filePath);
       metadata = { ...metadata, ...res.metadata };
@@ -143,6 +195,50 @@ export async function extractMetadataAndThumbnail(
     // Non-fatal: still index file cleanly with fallback metadata
   }
 
+  // Tier 1 Detail/Family Sidecar: <stem>.uclassets.json (from Dynamo export script)
+  const dynamoSidecar = parseDynamoSidecarJson(filePath);
+  if (dynamoSidecar) {
+    if (dynamoSidecar.revitCategory && !metadata.revitCategory) {
+      metadata.revitCategory = dynamoSidecar.revitCategory;
+    }
+    if (dynamoSidecar.revitHostType && !metadata.revitHostType) {
+      metadata.revitHostType = dynamoSidecar.revitHostType;
+    }
+    if (dynamoSidecar.revitTypes && dynamoSidecar.revitTypes.length > 0) {
+      metadata.revitTypes = Array.from(new Set([...(metadata.revitTypes ?? []), ...dynamoSidecar.revitTypes]));
+    }
+    if (dynamoSidecar.materials.length > 0) {
+      extraMaterials.push(...dynamoSidecar.materials);
+    }
+    const mergedText = [dynamoSidecar.extractedText, metadata.extractedText]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 16384);
+    if (mergedText) {
+      metadata.extractedText = mergedText;
+      metadata.extractedTextSource = 'dynamo_sidecar';
+    }
+    if (dynamoSidecar.mtimeMs) {
+      baseSig = `${baseSig}|dyn:${Math.round(dynamoSidecar.mtimeMs)}`;
+    }
+  }
+
+  // Reuse cached extractedText (e.g., from PDF Page 1 or Windows OCR) if signature still matches
+  if (
+    !metadata.extractedText &&
+    options?.existingMeta?.extractedText &&
+    options.existingMeta.extractedTextSignature === baseSig
+  ) {
+    metadata.extractedText = options.existingMeta.extractedText;
+    metadata.extractedTextSource = options.existingMeta.extractedTextSource;
+  }
+  if (baseSig) {
+    metadata.extractedTextSignature = baseSig;
+  }
+  if (metadata.extractedText && metadata.extractedText.length > 16384) {
+    metadata.extractedText = metadata.extractedText.slice(0, 16384);
+  }
+
   // 2. Build compatibility auto-tags
   const autoTags: Record<string, string[]> = {};
   if (ext) {
@@ -169,6 +265,28 @@ export async function extractMetadataAndThumbnail(
     autoTags['Format'] = [metadata.formatVersion];
   }
 
+  // 2b. Run AEC Taxonomy auto-tagging (strict canonical keys + guardrails)
+  const taxonomy = options?.taxonomy ?? loadDefaultTaxonomy();
+  const taxResult = computeTaxonomyAutoTags({
+    filePath,
+    displayName,
+    fileExtension: ext,
+    folderSegments: options?.folderSegments,
+    metadata,
+    profile: options?.profile ?? 'general',
+    taxonomy,
+    extraMaterialValues: extraMaterials,
+  });
+  metadata.needsClassification = taxResult.needsClassification;
+  for (const [k, vals] of Object.entries(taxResult.taxonomyTags)) {
+    if (!autoTags[k]) autoTags[k] = [];
+    for (const v of vals) {
+      if (!autoTags[k].some((ev) => ev.toLowerCase() === v.toLowerCase())) {
+        autoTags[k].push(v);
+      }
+    }
+  }
+
   // 3. 4-Tier JPEG Thumbnail Pipeline
   let thumbnailId: string | null = null;
   let thumbnailSource: ThumbnailSource = 'fallback';
@@ -187,6 +305,11 @@ export async function extractMetadataAndThumbnail(
     } catch {
       // fall through to Tier 2
     }
+  }
+
+  // Always preserve sidecar PDF path if present (even when an image thumbnail exists) for text extraction
+  if (sidecars.pdfSidecar && !metadata.sidecarPdfPath) {
+    metadata.sidecarPdfPath = sidecars.pdfSidecar;
   }
 
   // Tier 2: Native image OR embedded binary preview

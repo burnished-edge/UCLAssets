@@ -731,6 +731,219 @@ function Invoke-HandleHttpClient {
                 }
             }
         }
+        elseif ($pathname -eq '/api/taxonomy' -and $method -eq 'GET') {
+            $resTax = Get-AecTaxonomy -Ctx $Ctx
+            Send-HttpJson $stream 200 $resTax
+        }
+        elseif ($pathname -eq '/api/taxonomy' -and $method -eq 'PUT') {
+            if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
+            if (-not $Ctx.CatalogPath) {
+                Send-HttpJson $stream 400 @{ error = 'No shared catalog connected.' }
+            } elseif ($bodyObj['reset']) {
+                Reset-AecTaxonomyOverride -Ctx $Ctx
+                $taxDefRes = Get-AecTaxonomy -Ctx $Ctx
+                Send-HttpJson $stream 200 @{ ok = $true; taxonomy = $taxDefRes['taxonomy']; isOverride = $false }
+            } else {
+                try {
+                    $cand = if ($bodyObj.ContainsKey('taxonomy') -and $null -ne $bodyObj['taxonomy']) { $bodyObj['taxonomy'] } else { $bodyObj }
+                    $savedTax = Save-AecTaxonomyOverride -Ctx $Ctx -TaxonomyObj $cand
+                    Send-HttpJson $stream 200 @{ ok = $true; taxonomy = $savedTax; isOverride = $true }
+                } catch {
+                    Send-HttpJson $stream 400 @{ error = $_.Exception.Message }
+                }
+            }
+        }
+        elseif ($pathname -match '^/api/channels/([^/]+)/retag$' -and $method -eq 'POST') {
+            if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
+            $channelId = [Uri]::UnescapeDataString($matches[1])
+            $runOcr = [bool]$bodyObj['runOcr']
+            Sync-CatalogStore -Ctx $Ctx | Out-Null
+            if (-not $Ctx.State['channels'].ContainsKey($channelId)) {
+                Send-HttpJson $stream 404 @{ error = "Channel not found: $channelId" }
+            } else {
+                $chObj = $Ctx.State['channels'][$channelId]
+                $chProfile = if ($chObj['autoTagProfile']) { [string]$chObj['autoTagProfile'] } else { 'general' }
+                $taxRes = Get-AecTaxonomy -Ctx $Ctx
+                $activeTax = $taxRes['taxonomy']
+                $managedKeys = @(
+                    'material / finish', 'system', 'condition', 'manufacturer', 'revit category', 'host / placement', 'attributes',
+                    'file type', 'revit version', 'revit family', 'revit type', 'classification', 'sheet number',
+                    'autocad version', 'sketchup version', 'rhino version', 'pattern type', 'pattern units', 'multi-pattern', 'format'
+                )
+                $now = [DateTime]::UtcNow.ToString('o')
+                $toUpsert = New-Object System.Collections.ArrayList
+                $tagsAdded = 0
+                $needsClsCount = 0
+                $ocrScanned = 0
+
+                foreach ($item in $Ctx.State['items'].psbase.Values) {
+                    if ([string]$item['channelId'] -ne $channelId -or [string]$item['itemType'] -ne 'file') { continue }
+                    $fp = [string]$item['filePath']
+                    $dirName = ''
+                    try { $dirName = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($fp)) } catch {}
+                    $folderSegs = @()
+                    if ($item['tags'] -is [System.Collections.IDictionary] -and $item['tags'].ContainsKey('Folder')) {
+                        $folderSegs = @(Ensure-ArrayList $item['tags']['Folder'])
+                    } elseif ($dirName) {
+                        $folderSegs = @($dirName)
+                    }
+
+                    $freshMeta = @{}
+                    if ($item['metadata'] -is [System.Collections.IDictionary]) {
+                        foreach ($mk in $item['metadata'].psbase.Keys) { $freshMeta[$mk] = $item['metadata'][$mk] }
+                    }
+                    $freshAuto = @{}
+                    $prevSrc = [string]$freshMeta['extractedTextSource']
+
+                    if ([System.IO.File]::Exists($fp)) {
+                        $extInfo = Get-AssetMetadataAndThumb -Ctx $Ctx -FilePath $fp -Profile $chProfile -Taxonomy $activeTax -FolderSegments $folderSegs -RunOcr $runOcr -ExistingMeta $item['metadata']
+                        foreach ($mk in $extInfo.metadata.psbase.Keys) { $freshMeta[$mk] = $extInfo.metadata[$mk] }
+                        $freshAuto = $extInfo.autoTags
+                        if ($runOcr -and [string]$freshMeta['extractedTextSource'] -eq 'windows_ocr' -and $prevSrc -ne 'windows_ocr') {
+                            $ocrScanned++
+                        }
+                    } else {
+                        $taxOut = Invoke-TaxonomyAutoTagging -FilePath $fp -DisplayName ([string]$item['displayName']) -FileExtension ([string]$item['fileExtension']) -FolderSegments $folderSegs -Metadata $freshMeta -Profile $chProfile -Taxonomy $activeTax
+                        $freshMeta['needsClassification'] = [bool]$taxOut['needsClassification']
+                        $freshAuto = $taxOut['taxonomyTags']
+                    }
+
+                    if ([bool]$freshMeta['needsClassification']) { $needsClsCount++ }
+
+                    $prevManaged = @{}
+                    $keptUnmanaged = @{}
+                    if ($item['autoAppliedTags'] -is [System.Collections.IDictionary]) {
+                        foreach ($ak in $item['autoAppliedTags'].psbase.Keys) {
+                            if ($managedKeys -contains ([string]$ak).ToLowerInvariant()) {
+                                $prevManaged[$ak] = $item['autoAppliedTags'][$ak]
+                            } else {
+                                $keptUnmanaged[$ak] = $item['autoAppliedTags'][$ak]
+                            }
+                        }
+                    }
+
+                    $mergeRes = Merge-AutoTagsWithSuppression -ExistingTags $item['tags'] -ExistingAutoApplied $prevManaged -SuppressedAutoTags $item['suppressedAutoTags'] -NewAutoTags $freshAuto
+                    $nextApplied = @{}
+                    foreach ($uk in $keptUnmanaged.psbase.Keys) { $nextApplied[$uk] = $keptUnmanaged[$uk] }
+                    foreach ($nk in $mergeRes['appliedAutoTags'].psbase.Keys) { $nextApplied[$nk] = $mergeRes['appliedAutoTags'][$nk] }
+
+                    foreach ($tk in $mergeRes['mergedTags'].psbase.Keys) {
+                        $prevSet = @{}
+                        if ($item['tags'] -is [System.Collections.IDictionary] -and $item['tags'].ContainsKey($tk)) {
+                            foreach ($pv in (Ensure-ArrayList $item['tags'][$tk])) { $prevSet[([string]$pv).ToLowerInvariant()] = $true }
+                        }
+                        foreach ($nv in (Ensure-ArrayList $mergeRes['mergedTags'][$tk])) {
+                            if (-not $prevSet.ContainsKey(([string]$nv).ToLowerInvariant())) { $tagsAdded++ }
+                        }
+                    }
+
+                    $clone = @{}
+                    foreach ($ik in $item.psbase.Keys) { $clone[$ik] = $item[$ik] }
+                    $clone['tags'] = $mergeRes['mergedTags']
+                    $clone['autoAppliedTags'] = (Normalize-TagMap $nextApplied)
+                    $clone['metadata'] = $freshMeta
+                    $clone['updatedAt'] = $now
+                    [void]$toUpsert.Add($clone)
+                }
+
+                for ($i = 0; $i -lt $toUpsert.Count; $i += 250) {
+                    $batch = New-Object System.Collections.ArrayList
+                    $end = [Math]::Min($i + 250, $toUpsert.Count)
+                    for ($j = $i; $j -lt $end; $j++) { [void]$batch.Add($toUpsert[$j]) }
+                    Add-CatalogOp -Ctx $Ctx -Type 'ITEMS_UPSERT' -Payload @{ items = $batch } | Out-Null
+                }
+
+                Send-HttpJson $stream 200 @{
+                    ok                       = $true
+                    itemsUpdated             = $toUpsert.Count
+                    tagsAdded                = $tagsAdded
+                    needsClassificationCount = $needsClsCount
+                    ocrScanned               = $ocrScanned
+                    status                   = (Get-CatalogStatus $Ctx)
+                    catalog                  = $Ctx.State
+                }
+            }
+        }
+        elseif ($pathname -match '^/api/items/([^/]+)/extracted-text$' -and $method -eq 'POST') {
+            if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
+            $itemId = [Uri]::UnescapeDataString($matches[1])
+            Sync-CatalogStore -Ctx $Ctx | Out-Null
+            if (-not $Ctx.State['items'].ContainsKey($itemId)) {
+                Send-HttpJson $stream 404 @{ error = "Item not found: $itemId" }
+            } else {
+                $item = $Ctx.State['items'][$itemId]
+                $curMeta = @{}
+                if ($item['metadata'] -is [System.Collections.IDictionary]) {
+                    foreach ($mk in $item['metadata'].psbase.Keys) { $curMeta[$mk] = $item['metadata'][$mk] }
+                }
+                if ([string]$curMeta['extractedTextSource'] -eq 'dynamo_sidecar' -and -not [bool]$bodyObj['force']) {
+                    Send-HttpJson $stream 200 @{
+                        ok      = $true
+                        skipped = $true
+                        item    = $item
+                        status  = (Get-CatalogStatus $Ctx)
+                        catalog = $Ctx.State
+                    }
+                } else {
+                    $rawTxt = ([string]$bodyObj['text']).Trim()
+                    if ($rawTxt.Length -gt 16384) { $rawTxt = $rawTxt.Substring(0, 16384) }
+                    $src = if ($bodyObj['source']) { [string]$bodyObj['source'] } else { 'pdf_text' }
+                    $sig = if ($bodyObj['signature']) { [string]$bodyObj['signature'] } else { "$($item['fileSize']):$($item['fileModifiedAt'])" }
+                    $curMeta['extractedText'] = $rawTxt
+                    $curMeta['extractedTextSource'] = $src
+                    $curMeta['extractedTextSignature'] = $sig
+
+                    $chObj = $Ctx.State['channels'][[string]$item['channelId']]
+                    $chProfile = if ($chObj -and $chObj['autoTagProfile']) { [string]$chObj['autoTagProfile'] } else { 'general' }
+                    $taxRes = Get-AecTaxonomy -Ctx $Ctx
+                    $dirName = ''
+                    try { $dirName = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName([string]$item['filePath'])) } catch {}
+                    $folderSegs = @()
+                    if ($item['tags'] -is [System.Collections.IDictionary] -and $item['tags'].ContainsKey('Folder')) {
+                        $folderSegs = @(Ensure-ArrayList $item['tags']['Folder'])
+                    } elseif ($dirName) {
+                        $folderSegs = @($dirName)
+                    }
+
+                    $taxOut = Invoke-TaxonomyAutoTagging -FilePath ([string]$item['filePath']) -DisplayName ([string]$item['displayName']) -FileExtension ([string]$item['fileExtension']) -FolderSegments $folderSegs -Metadata $curMeta -Profile $chProfile -Taxonomy $taxRes['taxonomy']
+                    $curMeta['needsClassification'] = [bool]$taxOut['needsClassification']
+
+                    $taxKeys = @('material / finish', 'system', 'condition', 'manufacturer', 'revit category', 'host / placement', 'attributes')
+                    $prevTaxAuto = @{}
+                    $keptAuto = @{}
+                    if ($item['autoAppliedTags'] -is [System.Collections.IDictionary]) {
+                        foreach ($ak in $item['autoAppliedTags'].psbase.Keys) {
+                            if ($taxKeys -contains ([string]$ak).ToLowerInvariant()) {
+                                $prevTaxAuto[$ak] = $item['autoAppliedTags'][$ak]
+                            } else {
+                                $keptAuto[$ak] = $item['autoAppliedTags'][$ak]
+                            }
+                        }
+                    }
+
+                    $mergeRes = Merge-AutoTagsWithSuppression -ExistingTags $item['tags'] -ExistingAutoApplied $prevTaxAuto -SuppressedAutoTags $item['suppressedAutoTags'] -NewAutoTags $taxOut['taxonomyTags']
+                    $nextApplied = @{}
+                    foreach ($uk in $keptAuto.psbase.Keys) { $nextApplied[$uk] = $keptAuto[$uk] }
+                    foreach ($nk in $mergeRes['appliedAutoTags'].psbase.Keys) { $nextApplied[$nk] = $mergeRes['appliedAutoTags'][$nk] }
+
+                    Add-CatalogOp -Ctx $Ctx -Type 'ITEM_PATCH' -Payload @{
+                        itemId = $itemId
+                        patch  = @{
+                            metadata        = $curMeta
+                            tags            = $mergeRes['mergedTags']
+                            autoAppliedTags = (Normalize-TagMap $nextApplied)
+                        }
+                    } | Out-Null
+
+                    Send-HttpJson $stream 200 @{
+                        ok      = $true
+                        item    = $Ctx.State['items'][$itemId]
+                        status  = (Get-CatalogStatus $Ctx)
+                        catalog = $Ctx.State
+                    }
+                }
+            }
+        }
         else {
             Send-HttpJson $stream 404 @{ error = "Unknown endpoint: $method $pathname" }
         }

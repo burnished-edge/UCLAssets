@@ -176,6 +176,16 @@ export function parseDxfFile(filePath: string): FormatParseResult {
   const thumbHexChunks: string[] = [];
   let inThumbnailSection = false;
   let inEntitiesSection = false;
+  const dxfTexts: string[] = [];
+  const dxfLayers = new Set<string>();
+  const cleanMtext = (raw: string): string =>
+    raw
+      .replace(/\\P/gi, '\n')
+      .replace(/\\[fFcChHwWtTqQaAoOlLkKpPxX][^;]*;/g, '')
+      .replace(/\\~/g, ' ')
+      .replace(/\\\\/g, '\\')
+      .replace(/[{}]/g, '')
+      .trim();
 
   interface DxfSegment {
     x1: number;
@@ -225,15 +235,50 @@ export function parseDxfFile(filePath: string): FormatParseResult {
       continue;
     }
 
-    if (inEntitiesSection && code === '0' && segments.length < maxWireSegs) {
+    if (inEntitiesSection && code === '8') {
+      const layerLow = val.toLowerCase();
+      if (val && layerLow !== '0' && layerLow !== 'defpoints' && dxfLayers.size < 200) {
+        dxfLayers.add(val);
+      }
+      continue;
+    }
+
+    if (inEntitiesSection && code === '0') {
       const entType = val.toUpperCase();
+      if (entType === 'TEXT' || entType === 'MTEXT' || entType === 'ATTRIB') {
+        const chunks: string[] = [];
+        while (i + 1 < lines.length && lines[i].trim() !== '0') {
+          const ec = lines[i].trim();
+          const ev = lines[i + 1];
+          i += 2;
+          if (ec === '8') {
+            const lTrim = ev.trim();
+            const lLow = lTrim.toLowerCase();
+            if (lTrim && lLow !== '0' && lLow !== 'defpoints' && dxfLayers.size < 200) {
+              dxfLayers.add(lTrim);
+            }
+          } else if (ec === '1' || ec === '3') {
+            chunks.push(ev);
+          }
+        }
+        const cleaned = cleanMtext(chunks.join(''));
+        if (cleaned && dxfTexts.length < 500) {
+          dxfTexts.push(cleaned);
+        }
+        continue;
+      }
+      if (segments.length >= maxWireSegs) continue;
       if (entType === 'LINE') {
         let x1 = 0, y1 = 0, x2 = 0, y2 = 0;
         while (i + 1 < lines.length && lines[i].trim() !== '0') {
           const ec = lines[i].trim();
-          const ev = Number(lines[i + 1].trim());
+          const evRaw = lines[i + 1].trim();
+          const ev = Number(evRaw);
           i += 2;
-          if (ec === '10') x1 = ev;
+          if (ec === '8') {
+            const lLow = evRaw.toLowerCase();
+            if (evRaw && lLow !== '0' && lLow !== 'defpoints' && dxfLayers.size < 200) dxfLayers.add(evRaw);
+          } else if (ec === '10') x1 = ev;
           else if (ec === '20') y1 = ev;
           else if (ec === '11') x2 = ev;
           else if (ec === '21') y2 = ev;
@@ -247,9 +292,13 @@ export function parseDxfFile(filePath: string): FormatParseResult {
         let closed = false;
         while (i + 1 < lines.length && lines[i].trim() !== '0') {
           const ec = lines[i].trim();
-          const ev = Number(lines[i + 1].trim());
+          const evRaw = lines[i + 1].trim();
+          const ev = Number(evRaw);
           i += 2;
-          if (ec === '70' && (ev & 1) === 1) closed = true;
+          if (ec === '8') {
+            const lLow = evRaw.toLowerCase();
+            if (evRaw && lLow !== '0' && lLow !== 'defpoints' && dxfLayers.size < 200) dxfLayers.add(evRaw);
+          } else if (ec === '70' && (ev & 1) === 1) closed = true;
           else if (ec === '10') curX = ev;
           else if (ec === '20' && curX !== null) {
             if (Number.isFinite(curX) && Number.isFinite(ev)) pts.push({ x: curX, y: ev });
@@ -266,9 +315,13 @@ export function parseDxfFile(filePath: string): FormatParseResult {
         let cx = 0, cy = 0, r = 0, a1 = 0, a2 = 360;
         while (i + 1 < lines.length && lines[i].trim() !== '0') {
           const ec = lines[i].trim();
-          const ev = Number(lines[i + 1].trim());
+          const evRaw = lines[i + 1].trim();
+          const ev = Number(evRaw);
           i += 2;
-          if (ec === '10') cx = ev;
+          if (ec === '8') {
+            const lLow = evRaw.toLowerCase();
+            if (evRaw && lLow !== '0' && lLow !== 'defpoints' && dxfLayers.size < 200) dxfLayers.add(evRaw);
+          } else if (ec === '10') cx = ev;
           else if (ec === '20') cy = ev;
           else if (ec === '40') r = ev;
           else if (ec === '50') a1 = ev;
@@ -291,6 +344,12 @@ export function parseDxfFile(filePath: string): FormatParseResult {
         }
       }
     }
+  }
+
+  const combinedDxfText = [...dxfTexts, ...Array.from(dxfLayers)].filter(Boolean).join('\n').trim();
+  if (combinedDxfText) {
+    metadata.extractedText = combinedDxfText.slice(0, 16384);
+    metadata.extractedTextSource = 'dxf_text';
   }
 
   // Prefer embedded THUMBNAILIMAGE BMP

@@ -818,6 +818,8 @@ function Parse-DxfMetadataAndPreview {
         $inThumb = $false
         $inEnts = $false
         $segs = New-Object System.Collections.ArrayList
+        $dxfTexts = New-Object System.Collections.ArrayList
+        $dxfLayers = @{}
         $inv = [System.Globalization.CultureInfo]::InvariantCulture
         $i = 0
 
@@ -851,25 +853,52 @@ function Parse-DxfMetadataAndPreview {
                 [void]$thumbHex.Append($val)
                 continue
             }
-            if ($inEnts -and $code -eq '0' -and $segs.Count -lt 2000) {
+            if ($inEnts -and $code -eq '8') {
+                $lLow = $val.ToLowerInvariant()
+                if ($val -and $lLow -ne '0' -and $lLow -ne 'defpoints' -and $dxfLayers.Count -lt 200) { $dxfLayers[$val] = $true }
+                continue
+            }
+            if ($inEnts -and $code -eq '0') {
                 $et = $val.ToUpperInvariant()
+                if ($et -eq 'TEXT' -or $et -eq 'MTEXT' -or $et -eq 'ATTRIB') {
+                    $tb = New-Object System.Text.StringBuilder
+                    while (($i + 1) -lt $lines.Length -and $lines[$i].Trim() -ne '0') {
+                        $ec = $lines[$i].Trim(); $ev = $lines[$i + 1]
+                        $i += 2
+                        if ($ec -eq '8') {
+                            $lt = $ev.Trim(); $ll = $lt.ToLowerInvariant()
+                            if ($lt -and $ll -ne '0' -and $ll -ne 'defpoints' -and $dxfLayers.Count -lt 200) { $dxfLayers[$lt] = $true }
+                        } elseif ($ec -eq '1' -or $ec -eq '3') {
+                            [void]$tb.Append($ev)
+                        }
+                    }
+                    $cleanedTxt = [regex]::Replace($tb.ToString(), '\\P', "`n", 'IgnoreCase')
+                    $cleanedTxt = [regex]::Replace($cleanedTxt, '\\[fFcChHwWtTqQaAoOlLkKpPxX][^;]*;', '')
+                    $cleanedTxt = [regex]::Replace($cleanedTxt, '\\~', ' ')
+                    $cleanedTxt = [regex]::Replace($cleanedTxt, '[{}]', '').Trim()
+                    if ($cleanedTxt -and $dxfTexts.Count -lt 500) { [void]$dxfTexts.Add($cleanedTxt) }
+                    continue
+                }
+                if ($segs.Count -ge 2000) { continue }
                 if ($et -eq 'LINE') {
                     $x1 = 0.0; $y1 = 0.0; $x2 = 0.0; $y2 = 0.0
                     while (($i + 1) -lt $lines.Length -and $lines[$i].Trim() -ne '0') {
-                        $ec = $lines[$i].Trim(); $ev = 0.0
-                        [void][double]::TryParse($lines[$i + 1].Trim(), [System.Globalization.NumberStyles]::Float, $inv, [ref]$ev)
+                        $ec = $lines[$i].Trim(); $evRaw = $lines[$i + 1].Trim(); $ev = 0.0
+                        [void][double]::TryParse($evRaw, [System.Globalization.NumberStyles]::Float, $inv, [ref]$ev)
                         $i += 2
-                        if ($ec -eq '10') { $x1 = $ev } elseif ($ec -eq '20') { $y1 = $ev } elseif ($ec -eq '11') { $x2 = $ev } elseif ($ec -eq '21') { $y2 = $ev }
+                        if ($ec -eq '8') { $ll = $evRaw.ToLowerInvariant(); if ($evRaw -and $ll -ne '0' -and $ll -ne 'defpoints' -and $dxfLayers.Count -lt 200) { $dxfLayers[$evRaw] = $true } }
+                        elseif ($ec -eq '10') { $x1 = $ev } elseif ($ec -eq '20') { $y1 = $ev } elseif ($ec -eq '11') { $x2 = $ev } elseif ($ec -eq '21') { $y2 = $ev }
                     }
                     [void]$segs.Add(@{ x1 = $x1; y1 = $y1; x2 = $x2; y2 = $y2 })
                 } elseif ($et -eq 'LWPOLYLINE') {
                     $pts = New-Object System.Collections.ArrayList
                     $curX = $null; $closed = $false
                     while (($i + 1) -lt $lines.Length -and $lines[$i].Trim() -ne '0') {
-                        $ec = $lines[$i].Trim(); $ev = 0.0
-                        [void][double]::TryParse($lines[$i + 1].Trim(), [System.Globalization.NumberStyles]::Float, $inv, [ref]$ev)
+                        $ec = $lines[$i].Trim(); $evRaw = $lines[$i + 1].Trim(); $ev = 0.0
+                        [void][double]::TryParse($evRaw, [System.Globalization.NumberStyles]::Float, $inv, [ref]$ev)
                         $i += 2
-                        if ($ec -eq '70' -and (([int]$ev -band 1) -eq 1)) { $closed = $true }
+                        if ($ec -eq '8') { $ll = $evRaw.ToLowerInvariant(); if ($evRaw -and $ll -ne '0' -and $ll -ne 'defpoints' -and $dxfLayers.Count -lt 200) { $dxfLayers[$evRaw] = $true } }
+                        elseif ($ec -eq '70' -and (([int]$ev -band 1) -eq 1)) { $closed = $true }
                         elseif ($ec -eq '10') { $curX = $ev }
                         elseif ($ec -eq '20' -and $null -ne $curX) { [void]$pts.Add(@{ x = $curX; y = $ev }); $curX = $null }
                     }
@@ -882,10 +911,11 @@ function Parse-DxfMetadataAndPreview {
                 } elseif ($et -eq 'CIRCLE' -or $et -eq 'ARC') {
                     $cx = 0.0; $cy = 0.0; $r = 0.0; $a1 = 0.0; $a2 = 360.0
                     while (($i + 1) -lt $lines.Length -and $lines[$i].Trim() -ne '0') {
-                        $ec = $lines[$i].Trim(); $ev = 0.0
-                        [void][double]::TryParse($lines[$i + 1].Trim(), [System.Globalization.NumberStyles]::Float, $inv, [ref]$ev)
+                        $ec = $lines[$i].Trim(); $evRaw = $lines[$i + 1].Trim(); $ev = 0.0
+                        [void][double]::TryParse($evRaw, [System.Globalization.NumberStyles]::Float, $inv, [ref]$ev)
                         $i += 2
-                        if ($ec -eq '10') { $cx = $ev } elseif ($ec -eq '20') { $cy = $ev } elseif ($ec -eq '40') { $r = $ev } elseif ($ec -eq '50') { $a1 = $ev } elseif ($ec -eq '51') { $a2 = $ev }
+                        if ($ec -eq '8') { $ll = $evRaw.ToLowerInvariant(); if ($evRaw -and $ll -ne '0' -and $ll -ne 'defpoints' -and $dxfLayers.Count -lt 200) { $dxfLayers[$evRaw] = $true } }
+                        elseif ($ec -eq '10') { $cx = $ev } elseif ($ec -eq '20') { $cy = $ev } elseif ($ec -eq '40') { $r = $ev } elseif ($ec -eq '50') { $a1 = $ev } elseif ($ec -eq '51') { $a2 = $ev }
                     }
                     if ($r -gt 0.0) {
                         $sw = if ($et -eq 'CIRCLE') { 360.0 } else { $a2 - $a1 }
@@ -902,6 +932,16 @@ function Parse-DxfMetadataAndPreview {
                     }
                 }
             }
+        }
+
+        $allDxfTxt = New-Object System.Collections.ArrayList
+        foreach ($dt in $dxfTexts) { [void]$allDxfTxt.Add($dt) }
+        foreach ($lk in $dxfLayers.psbase.Keys) { [void]$allDxfTxt.Add([string]$lk) }
+        if ($allDxfTxt.Count -gt 0) {
+            $joined = ($allDxfTxt -join "`n").Trim()
+            if ($joined.Length -gt 16384) { $joined = $joined.Substring(0, 16384) }
+            $meta['extractedText'] = $joined
+            $meta['extractedTextSource'] = 'dxf_text'
         }
 
         if ($thumbHex.Length -ge 80) {

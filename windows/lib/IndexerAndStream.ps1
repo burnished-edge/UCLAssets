@@ -37,6 +37,21 @@ function Test-ShouldIncludeFile {
     return $true
 }
 
+function Test-IsRevitTypeCatalogTxt {
+    param([string]$FilePath)
+    $sr = $null
+    try {
+        $sr = New-Object System.IO.StreamReader($FilePath, [System.Text.Encoding]::UTF8, $true)
+        $first = $sr.ReadLine()
+        if ($null -eq $first) { return $false }
+        return $first.Contains('##')
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $sr) { $sr.Dispose() }
+    }
+}
+
 function Discover-IndexableFiles {
     param($Options)
     $incGlobs = @((Ensure-ArrayList $Options['includeGlobs']) | ForEach-Object { [string]$_ })
@@ -99,16 +114,23 @@ function Discover-IndexableFiles {
                 }
 
                 $aecStems = @{}
+                $rfaStems = @{}
                 foreach ($f in $files) {
                     $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+                    $stLow = [System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()
                     if ($aecPrimary -contains $ext) {
-                        $aecStems[[System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()] = $true
+                        $aecStems[$stLow] = $true
+                    }
+                    if ($ext -eq '.rfa') {
+                        $rfaStems[$stLow] = $true
                     }
                 }
 
                 foreach ($f in $files) {
                     $fn = [System.IO.Path]::GetFileName($f)
+                    $fnLow = $fn.ToLowerInvariant()
                     if ($fn.StartsWith('.uclassets')) { continue }
+                    if ($fnLow.EndsWith('.uclassets.json')) { continue }
                     if ($isCatalogRoot -and ($fn -ieq 'catalog.meta.json' -or $fn -ieq 'snapshot.json')) { continue }
                     if ($fn -match '\.\d{4}\.(rvt|rfa|rte|rft)$') {
                         $skippedBackups++
@@ -117,6 +139,7 @@ function Discover-IndexableFiles {
                     $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
                     $stem = [System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()
                     if (($sidecarImgExts -contains $ext) -and $aecStems.ContainsKey($stem)) { continue }
+                    if ($ext -eq '.txt' -and $rfaStems.ContainsKey($stem) -and (Test-IsRevitTypeCatalogTxt $f)) { continue }
                     $rel = if ($segs.Count -gt 0) { "$($segs -join '/')/$fn" } else { $fn }
                     if (Test-ShouldIncludeFile $fn $rel $incGlobs $excGlobs) {
                         [void]$candidates.Add(@{ filePath = $f; relSegments = @($rootName) + $segs })
@@ -152,6 +175,11 @@ function Invoke-IndexPathsIntoChannel {
     Sync-CatalogStore -Ctx $Ctx | Out-Null
     $channelId = [string]$Options['channelId']
     if (-not $Ctx.State['channels'].ContainsKey($channelId)) { throw "Channel not found: $channelId" }
+
+    $channelObj = $Ctx.State['channels'][$channelId]
+    $chProfile = if ($channelObj['autoTagProfile']) { [string]$channelObj['autoTagProfile'] } else { 'general' }
+    $taxRes = Get-AecTaxonomy -Ctx $Ctx
+    $activeTax = $taxRes['taxonomy']
 
     $mode = if ($Options['folderTagMode']) { [string]$Options['folderTagMode'] } else { 'folder_key' }
     $depthMap = Ensure-ArrayList $Options['depthKeyMap']
@@ -204,9 +232,10 @@ function Invoke-IndexPathsIntoChannel {
             continue
         }
 
-        $extInfo = Get-AssetMetadataAndThumb -Ctx $Ctx -FilePath $fp
-        $folderTags = @{}
         $segs = @($cand['relSegments'])
+        $exMeta = if ($existing) { $existing['metadata'] } else { $null }
+        $extInfo = Get-AssetMetadataAndThumb -Ctx $Ctx -FilePath $fp -Profile $chProfile -Taxonomy $activeTax -FolderSegments $segs -ExistingMeta $exMeta
+        $folderTags = @{}
         $subSegs = if ($segs.Count -gt 1) { $segs[1..($segs.Count - 1)] } else { $segs }
         if ($mode -eq 'folder_key' -and $subSegs.Count -gt 0) {
             $folderTags['Folder'] = $subSegs
@@ -218,20 +247,38 @@ function Invoke-IndexPathsIntoChannel {
             }
         }
 
-        $merged = @{}
-        foreach ($srcMap in @($(if ($existing) { $existing['tags'] } else { $null }), $folderTags, $extInfo.autoTags, $staticTags)) {
+        $freshAuto = @{}
+        foreach ($srcMap in @($folderTags, $extInfo.autoTags)) {
             if ($srcMap -is [System.Collections.IDictionary]) {
                 foreach ($k in $srcMap.psbase.Keys) {
-                    if (-not $merged.ContainsKey($k)) { $merged[$k] = New-Object System.Collections.ArrayList }
-                    foreach ($v in (Ensure-ArrayList $srcMap[$k])) { [void]$merged[$k].Add($v) }
+                    if (-not $freshAuto.ContainsKey($k)) { $freshAuto[$k] = New-Object System.Collections.ArrayList }
+                    foreach ($v in (Ensure-ArrayList $srcMap[$k])) { [void]$freshAuto[$k].Add($v) }
                 }
             }
         }
+        $freshAuto = Normalize-TagMap $freshAuto
 
         $ext = [System.IO.Path]::GetExtension($fp).TrimStart('.').ToLowerInvariant()
         $disp = [System.IO.Path]::GetFileNameWithoutExtension($fp)
 
         if ($null -ne $existing) {
+            $manualBase = @{}
+            foreach ($srcMap in @($existing['tags'], $staticTags)) {
+                if ($srcMap -is [System.Collections.IDictionary]) {
+                    foreach ($k in $srcMap.psbase.Keys) {
+                        if (-not $manualBase.ContainsKey($k)) { $manualBase[$k] = New-Object System.Collections.ArrayList }
+                        foreach ($v in (Ensure-ArrayList $srcMap[$k])) { [void]$manualBase[$k].Add($v) }
+                    }
+                }
+            }
+            $mergeRes = Merge-AutoTagsWithSuppression -ExistingTags (Normalize-TagMap $manualBase) -ExistingAutoApplied $existing['autoAppliedTags'] -SuppressedAutoTags $existing['suppressedAutoTags'] -NewAutoTags $freshAuto
+            $mergedMeta = @{}
+            if ($existing['metadata'] -is [System.Collections.IDictionary]) {
+                foreach ($mk in $existing['metadata'].psbase.Keys) { $mergedMeta[$mk] = $existing['metadata'][$mk] }
+            }
+            if ($extInfo.metadata -is [System.Collections.IDictionary]) {
+                foreach ($mk in $extInfo.metadata.psbase.Keys) { $mergedMeta[$mk] = $extInfo.metadata[$mk] }
+            }
             $isCustom = ([string]$existing['thumbnailSource'] -eq 'custom')
             $itemObj = @{
                 id                   = $existing['id']
@@ -247,14 +294,17 @@ function Invoke-IndexPathsIntoChannel {
                 thumbnailNeedsReview = $(if ($isCustom) { $false } else { $extInfo.needsReview })
                 status               = 'valid'
                 isFlagged            = [bool]$existing['isFlagged']
-                tags                 = (Normalize-TagMap $merged)
-                metadata             = $extInfo.metadata
+                tags                 = $mergeRes['mergedTags']
+                autoAppliedTags      = $mergeRes['appliedAutoTags']
+                suppressedAutoTags   = $existing['suppressedAutoTags']
+                metadata             = $mergedMeta
                 createdAt            = $existing['createdAt']
                 updatedAt            = $now
             }
             [void]$toUpsert.Add($itemObj)
             $updated++
         } else {
+            $mergeRes = Merge-AutoTagsWithSuppression -ExistingTags $staticTags -ExistingAutoApplied $null -SuppressedAutoTags $null -NewAutoTags $freshAuto
             $itemObj = @{
                 id                   = [Guid]::NewGuid().ToString()
                 channelId            = $channelId
@@ -269,7 +319,8 @@ function Invoke-IndexPathsIntoChannel {
                 thumbnailNeedsReview = $extInfo.needsReview
                 status               = 'valid'
                 isFlagged            = $false
-                tags                 = (Normalize-TagMap $merged)
+                tags                 = $mergeRes['mergedTags']
+                autoAppliedTags      = $mergeRes['appliedAutoTags']
                 metadata             = $extInfo.metadata
                 createdAt            = $now
                 updatedAt            = $now

@@ -6,11 +6,16 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Loader2,
+  RefreshCw,
+  ScanText,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
-import type { ContentItem } from '../types/catalog';
+import type { AutoTagProfile, ContentItem } from '../types/catalog';
+import { scanChannelPdfTexts } from '../utils/pdfThumbRenderer';
 import {
   computeTagImportDiff,
   exportChannelToTsv,
@@ -21,16 +26,53 @@ import {
   type TsvDiffPreview,
 } from '../utils/tsvTagIO';
 
-type ToolSubTab = 'tag-io' | 'tag-import' | 'key-cards' | 'tags-filters';
+type ToolSubTab = 'auto-tag' | 'tag-io' | 'tag-import' | 'key-cards' | 'tags-filters';
+
+const AUTO_TAG_PROFILE_OPTIONS: Array<{ value: AutoTagProfile; label: string; desc: string }> = [
+  {
+    value: 'general',
+    label: 'General / Auto-Detect',
+    desc: 'Selects rule scope per file extension (.rfa -> families, .rvt/.dwg/.dxf -> details, .pdf/Office -> documents, .pat/.bhx -> materials).',
+  },
+  {
+    value: 'details',
+    label: 'Details & Assemblies',
+    desc: 'Runs Material / Finish, System, Condition (incl. Material Transition), Manufacturer, and Attributes.',
+  },
+  {
+    value: 'families',
+    label: 'Families & Products',
+    desc: 'Prioritizes Revit Category, Manufacturer, Material / Finish (stoplist-filtered), Host / Placement, and Attributes. Skips detail-only System/Condition rules.',
+  },
+  {
+    value: 'materials_hatches',
+    label: 'Materials & Hatches',
+    desc: 'Runs Material / Finish and Manufacturer rules only.',
+  },
+  {
+    value: 'documents',
+    label: 'Documents & Cut Sheets',
+    desc: 'Runs Manufacturer, System, and Material / Finish strictly on filename, folder, and Page 1 (<=2,000 chars).',
+  },
+  {
+    value: 'off',
+    label: 'Off',
+    desc: 'Disables taxonomy auto-tagging (keeps basic file type & version metadata).',
+  },
+];
 
 export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId }) => {
   const catalog = useAppStore((s) => s.catalog);
   const status = useAppStore((s) => s.status);
+  const capabilities = useAppStore((s) => s.capabilities);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
   const addToast = useAppStore((s) => s.addToast);
 
-  const [tab, setTab] = useState<ToolSubTab>('tag-io');
+  const [tab, setTab] = useState<ToolSubTab>('auto-tag');
+  const [retagging, setRetagging] = useState(false);
+  const [scanningText, setScanningText] = useState(false);
+  const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null);
 
   // Tag IO state
   const [tsvDiff, setTsvDiff] = useState<TsvDiffPreview | null>(null);
@@ -201,9 +243,79 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
     return Array.from(vals).sort();
   }, [overrideKey, kc.keys, channelItems]);
 
+  const handleProfileChange = async (profile: AutoTagProfile) => {
+    if (status?.readOnly) return;
+    try {
+      await dispatchOp('CHANNEL_UPSERT', {
+        channel: {
+          ...channel,
+          autoTagProfile: profile,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      addToast(`Updated Auto-Tag Profile to ${AUTO_TAG_PROFILE_OPTIONS.find((o) => o.value === profile)?.label ?? profile}`, 'success');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleRetag = async () => {
+    if (status?.readOnly) return;
+    setRetagging(true);
+    try {
+      const res = await api.retagChannel(channelId, false);
+      await refreshCatalog();
+      addToast(
+        `Re-tagged ${res.itemsUpdated} item(s): +${res.tagsAdded} tag(s), ${res.needsClassificationCount} needing classification`,
+        'success'
+      );
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setRetagging(false);
+    }
+  };
+
+  const handleScanText = async () => {
+    if (status?.readOnly) return;
+    setScanningText(true);
+    setScanProgress({ done: 0, total: 0 });
+    try {
+      const pdfRes = await scanChannelPdfTexts(channelItems, (done, total) => {
+        setScanProgress({ done, total });
+      });
+      let ocrMsg = '';
+      if (capabilities?.hostType === 'powershell') {
+        const ocrRes = await api.retagChannel(channelId, true);
+        ocrMsg = ocrRes.ocrScanned > 0 ? `, OCR scanned ${ocrRes.ocrScanned} sidecar(s)` : '';
+      }
+      await refreshCatalog();
+      addToast(
+        `Scanned ${pdfRes.scanned} PDF(s), updated ${pdfRes.updated}${ocrMsg}`,
+        'success'
+      );
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setScanningText(false);
+      setScanProgress(null);
+    }
+  };
+
+  const activeProfile: AutoTagProfile = channel.autoTagProfile ?? 'general';
+  const activeProfileDesc =
+    AUTO_TAG_PROFILE_OPTIONS.find((o) => o.value === activeProfile)?.desc ?? '';
+  const needsClsCount = channelItems.filter((i) => i.metadata?.needsClassification).length;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div className="tabs-row">
+        <button
+          className={`tab-pill ${tab === 'auto-tag' ? 'active' : ''}`}
+          onClick={() => setTab('auto-tag')}
+        >
+          Auto-Tag
+        </button>
         <button
           className={`tab-pill ${tab === 'tag-io' ? 'active' : ''}`}
           onClick={() => setTab('tag-io')}
@@ -229,6 +341,87 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
           Filters
         </button>
       </div>
+
+      {tab === 'auto-tag' && (
+        <div className="lens-section" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Sparkles size={14} color="var(--accent-primary)" />
+            <span className="lens-label" style={{ margin: 0 }}>
+              AEC Auto-Tagging &amp; Deep Search
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+              Auto-Tag Profile
+            </label>
+            <select
+              className="input"
+              value={activeProfile}
+              disabled={Boolean(status?.readOnly)}
+              onChange={(e) => void handleProfileChange(e.target.value as AutoTagProfile)}
+            >
+              {AUTO_TAG_PROFILE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+              {activeProfileDesc}
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '8px 10px',
+              borderRadius: 6,
+              background: 'var(--bg-input)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 12,
+            }}
+          >
+            <span style={{ color: 'var(--text-secondary)' }}>Needs Classification</span>
+            <strong className="mono">{needsClsCount}</strong>
+          </div>
+
+          {!status?.readOnly && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <button
+                className="btn btn-primary"
+                onClick={() => void handleRetag()}
+                disabled={retagging || scanningText}
+                title="Re-run taxonomy auto-tagging on all items in this channel while preserving manual tags and respecting deleted (suppressed) tags"
+              >
+                {retagging ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                {retagging ? 'Re-running Auto-Tagging...' : 'Re-run Auto-Tagging'}
+              </button>
+
+              <button
+                className="btn"
+                onClick={() => void handleScanText()}
+                disabled={scanningText || retagging}
+                title="Extract Page 1 text from PDFs/sidecars (and run Windows OCR on sidecar images on Windows PowerShell host)"
+              >
+                {scanningText ? <Loader2 size={14} className="spin" /> : <ScanText size={14} />}
+                {scanningText
+                  ? scanProgress && scanProgress.total > 0
+                    ? `Scanning PDF Text (${scanProgress.done}/${scanProgress.total})...`
+                    : 'Scanning PDF / OCR Text...'
+                  : 'Scan PDF / OCR Text'}
+              </button>
+            </div>
+          )}
+
+          <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+            Tags you manually remove in the Inspector are suppressed and will never be re-applied.
+            Edit the shared dictionary in <strong>Settings → AEC Auto-Tag Taxonomy</strong>.
+          </p>
+        </div>
+      )}
 
       {tab === 'tag-io' && (
         <div className="lens-section">
