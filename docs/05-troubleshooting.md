@@ -87,16 +87,31 @@ All per-user files live in your local Windows profile (no admin permissions need
 
 ---
 
-## 5. Thumbnails, Indexing & PAT Hatch Issues
+## 5. Thumbnails, Auto-Tagging & PAT Hatch Issues
 
 ### Some Revit `.rvt` detail files show *"No Rasterized Preview"*
 - Revit files exported via API (such as Drafting View detail `.rvt` files) often omit an embedded preview image.
 - **Quick fix for a single file:** Select it in UCLAssets, take a screenshot (`Win+Shift+S`), and press **`Ctrl+V`** in the Inspector — or drag any `.jpg`/`.png` image onto the card.
-- **Batch fix for an entire folder:** Run the bundled Dynamo script (`tools/revit-dynamo/UCLAssets_BatchThumbnails.dyn`) inside Revit to export 1024px `.jpg` sidecars, then re-index or sync the Channel.
+- **Batch fix for an entire folder:** Run the bundled Dynamo script (`tools/revit-dynamo/UCLAssets_BatchThumbnails.dyn`) inside Revit to export 1024px `.jpg` thumbnails and `.uclassets.json` callout sidecars, then re-index or sync the Channel.
+
+### A detail or family received an incorrect auto-tag — if I delete it, will it come back?
+- **No.** Manually deleting an auto-applied tag marks it as suppressed on that item, so neither **Re-run Auto-Tagging** nor **Stream Watchers** will ever resurrect it.
+- To prevent similar false positives across an entire Channel, verify the Channel's **Auto-Tag Profile** under **Channel Tools → Auto-Tag** (for example, set family libraries to **Families & Products**), or add an `excludePhrases` entry under **Settings → AEC Auto-Tag Taxonomy**.
+
+### My `.rvt` detail wasn't tagged with its callout materials
+- Click the item and expand **Extracted Search Text** in the right-hand **Inspector** to check whether a *Dynamo Sidecar* (`.uclassets.json`), *PDF Text* (sidecar `.pdf`), or *Windows OCR* pass has run.
+- If only *Filename* text is shown, either run **Channel Tools → Auto-Tag → Scan PDF / OCR Text** (for items with a sidecar `.pdf` or `.jpg`/`.png`) or run the bundled Dynamo script (`tools/revit-dynamo/UCLAssets_BatchThumbnails.dyn`) to export `.uclassets.json` callouts directly from Revit.
+
+### A vendor `.dwg` file wasn't assigned a Manufacturer
+- Click the **`Needs Classification`** quick filter pill in the Channel filter bar to isolate unclassified files.
+- Tag the item manually, then add the manufacturer name, domain, or product-line alias to **Settings → AEC Auto-Tag Taxonomy** (`aec-taxonomy.json`) and click **Channel Tools → Auto-Tag → Re-run Auto-Tagging** so all existing and future downloads tag automatically.
+
+### Why did my 30-page PDF spec only tag materials from Page 1?
+- This is an intentional guardrail in the **Documents & Cut Sheets** profile (scanning only filename, folder, and Page 1 up to 2,000 characters) so incidental mentions on Page 24 of a specification don't pollute your Channel's facet filters. Full-text search still works on extracted text without cluttering tags.
 
 ### Indexing a folder found `0 matching files`
 - Check **Include Patterns** and **Exclude Patterns** in the Index Folder dialog (leave **Include Patterns** blank to index all file types).
-- Note that Revit auto-backups (like `WallDetail.0001.rvt`) and temporary Office lock files (`~$Spec.docx`) are intentionally skipped.
+- Note that Revit auto-backups (like `WallDetail.0001.rvt`), temporary Office lock files (`~$Spec.docx`), and `.uclassets.json` metadata sidecars are intentionally skipped from the asset grid.
 - Verify the folder path is reachable in Windows File Explorer.
 
 ### A `.pat` hatch file won't load into Revit or shows lint warnings

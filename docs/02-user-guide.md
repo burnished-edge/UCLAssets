@@ -31,7 +31,11 @@ UCLAssets is organized into five clear areas matching the numbered badges above:
 
 ### Cross-Channel & Scoped Search
 - Press **`/`** from anywhere to jump to the search bar.
-- Search matches **asset names, file paths, tags, Revit families/types, sheet numbers, and software versions** (e.g., `2024`, `masonry`, `A5.01`, `DWG`).
+- Search looks inside **detail callouts, Revit family parameters/types, model numbers, and PDF Page 1 text** — not just filenames — as well as asset names, file paths, tags, sheet numbers, and software versions.
+- **Automatic AEC Synonym Matching:** UCLAssets understands common architectural and construction shorthand automatically. Searching `stucco` also matches `plaster`; `gwb` or `drywall` matches `gypsum board`; `wp` matches `waterproofing`.
+- **Everyday Search Examples:**
+  - *Finding a waterproofing detail for a specific finish:* Type `waterproofing plaster` or `wp stucco` to find drafting details whose callouts mention fluid-applied membranes and Portland cement plaster — even if the filename is just a detail number like `A5.04.rvt`.
+  - *Finding an interface between two materials:* Type two materials together (such as `tile concrete` or `plaster metal`) — or select both in the **`Material / Finish`** filter using **`Mode: AND`** — to find transition details without needing to know the technical name of the joint or trim.
 - **On Home:** Searching searches **all Channels** (or the currently selected Channel Group).
 - **Inside a Channel:** Search starts scoped to that Channel (`in: Channel Name`). Click the **`×`** on the scope chip to expand your search across **all Channels**, or click **Scope to [Channel]** to narrow it back down.
 
@@ -41,14 +45,16 @@ If a Channel has **Key Cards** enabled, you will see large 16:9 category tiles a
 - Use the **breadcrumb bar** below the top search bar to jump back up a level or click **Clear all filters**.
 
 ### Faceted Tag Filters & Quick Filters
-Below Key Cards, the **filter bar** shows dropdown pills for each tag key (e.g., `File Type`, `Revit Version`, `Folder`, `Division`):
+Below Key Cards, the **filter bar** shows dropdown pills for each tag key (e.g., `File Type`, `Revit Version`, `Material / Finish`, `Condition`, `Manufacturer`, `Folder`):
 - Click a tag key dropdown and check one or more values.
-- **OR vs. AND mode:** Inside any dropdown, click **`Mode: OR`** to toggle to **`Mode: AND`** when you want items that have *all* selected values for that key.
+- **OR vs. AND mode:** Inside any dropdown, click **`Mode: OR`** to toggle to **`Mode: AND`** when you want items that have *all* selected values for that key (for example, two materials meeting in the same detail).
+- **Browsing Material Transitions:** Select **`Condition: Material Transition`** to view details where two or more finish materials meet.
 - **More than 8 tag keys:** Click **`+N More`** to access additional tag keys (or customize which keys appear first in **Channel Tools → Filters**).
 - **Quick Filters:**
   - **Flagged** — Show items flagged for BIM QA/QC review.
   - **Broken** — Show items whose source file is currently missing on disk.
   - **Missing Preview** — Show items that do not yet have a rasterized thumbnail.
+  - **Needs Classification** — Show items that couldn't be matched to a known manufacturer, material, or system yet so they can be tagged quickly.
 - **View Size & Sorting:**
   - Drag the **Size** slider from `1` (**Compact List view** showing file path and version columns) up to `5` (**Large Card Grid**).
   - Sort by **Name**, **Date Modified**, **File Type**, **Software Version**, or **Flagged**, and toggle **↑ Asc / ↓ Desc**.
@@ -66,7 +72,8 @@ Single-click any asset card to view its **Inspector**:
   - **Copy Path** — Copies the exact local or network (`\\Server\...`) file path to your clipboard.
   - **Drag Tray** — Pins the file to the floating Windows Drag Tray.
 - **Compatibility & File Metadata:** Displays extracted Revit Version/Build, Family, Type, Sheet/Detail Number, Classification, AutoCAD/SketchUp/Rhino version, PAT metadata, image dimensions, file size, and modified date.
-- **Tags (`Key: Value`):** Add new tags or click `×` to remove tags (when in Read & Write mode).
+- **Extracted Search Text (Collapsible):** Click to expand the exact callout notes, family parameters, or PDF text that UCLAssets extracted for deep search and auto-tagging, along with a badge showing where it came from (*Dynamo Sidecar*, *PartAtom XML*, *Type Catalog*, *PDF Text*, *DXF Text*, *Windows OCR*, or *Filename*).
+- **Tags (`Key: Value`):** Add new tags or click `×` to remove tags (when in Read & Write mode). Manually deleting an auto-applied tag **remembers your choice** — re-indexing or running auto-tagging again will never bring back a tag you deliberately removed.
 - **BIM QA/QC Flag & Comments:** Click **Flag Item** to mark an asset for team review, and leave timestamped team comments (for example, *"Needs update to Revit 2025"* or *"Approved for UCLA Campus Standards"*).
 
 ### Pop-Out Preview Lightbox

@@ -98,6 +98,30 @@ During indexing, UCLAssets automatically reads headers inside your files (withou
 - **Hatch Patterns (`.pat`, `.bhx`):** `Pattern Type` (`Drafting` / `Model`), `Pattern Units` (`Imperial (in)` / `Metric (mm)`), `Multi-Pattern`.
 - **Photoshop (`.psd`, `.psb`), DWF/DWFX, RPC, 3ds Max (`.max`), MicroStation (`.dgn`, `.cel`), Office (`.docx`, `.xlsx`, `.pptx`), & `.url` shortcuts:** Embedded thumbnails and format metadata.
 
+### Per-Channel Auto-Tag Profiles
+Every Channel has an **Auto-Tag Profile** under **Channel Tools → Auto-Tag** so taxonomy rules match the type of content in that Channel and avoid false positives (for example, an electrical *"Plaster Ring"* family will not be tagged as a plaster finish, and multi-page PDF specs only tag from Page 1):
+
+| Profile | Best For | What Rules Run |
+|---|---|---|
+| **General / Auto-Detect** | Mixed libraries | Automatically picks the right rule scope per file extension (`.rfa` → families, `.rvt`/`.dwg`/`.dxf` → details, `.pdf`/Office → documents, `.pat`/`.bhx` → materials). |
+| **Details & Assemblies** | Drafting views, CAD details | `Material / Finish`, `System`, `Condition` (including `Material Transition`), `Manufacturer`, and `Attributes`. |
+| **Families & Products** | Revit `.rfa` libraries | Prioritizes Revit `Category`, `Manufacturer`, stoplist-filtered `Material / Finish`, `Host / Placement`, and `Attributes`. Skips detail-only System/Condition rules. |
+| **Materials & Hatches** | `.pat`, `.bhx`, textures | `Material / Finish` and `Manufacturer` rules only. |
+| **Documents & Cut Sheets** | PDF specs, cut sheets, Office docs | `Manufacturer`, `System`, and `Material / Finish` strictly on filename, folder, and **Page 1** (`<= 2,000` chars). |
+| **Off** | Reference or archive channels | Disables taxonomy auto-tagging (still keeps basic file type and software version metadata). |
+
+### Customizing Your Firm's AEC Taxonomy & Vendor Dictionary
+UCLAssets ships with a built-in AEC dictionary covering common materials, building systems, detail conditions, manufacturers, ignore phrases, and search synonyms. To tailor it to your firm:
+1. Go to **Settings → AEC Auto-Tag Taxonomy** (or open `<catalogPath>/aec-taxonomy.json` directly in any text editor).
+2. Add firm-specific abbreviations, custom material aliases, `excludePhrases` (terms that should never trigger a material tag), `ignorePhrases` (like `REFER TO`, `BY OTHERS`, `N.I.C.`), and new vendor or product-line mappings.
+3. Click **Save Taxonomy** — the shared `<catalogPath>/aec-taxonomy.json` override immediately syncs to your entire team (and you can click **Reset to Default** anytime to restore the bundled dictionary).
+
+### Re-Running Auto-Tagging & Reviewing Unclassified Items
+- **After editing `aec-taxonomy.json`:** Open any Channel → **Channel Tools → Auto-Tag** → click **Re-run Auto-Tagging** to re-classify all items in the Channel with your updated rules.
+- **Scanning PDF / OCR text:** In the same panel, click **Scan PDF / OCR Text** to extract searchable callout text from PDFs and sidecar images (using Windows built-in OCR on Windows 10/11).
+- **Weekly 2-minute vendor CAD cleanup:** Filter a Channel by **`Needs Classification`**, bulk-tag any unknown vendor or product line, and add that vendor to `aec-taxonomy.json` so all future downloads tag automatically.
+- **Suppressed-tag memory:** Any auto-applied tag that a user manually deletes is recorded as suppressed on that item — neither **Re-run Auto-Tagging** nor **Stream Watchers** will ever resurrect a deliberately removed tag.
+
 ---
 
 ## 5. Automating Updates with Stream Watchers
@@ -158,17 +182,19 @@ UCLAssets automatically runs a **4-Tier Thumbnail Pipeline**:
 3. **PDF Page 1 rendering** — Rendered offline automatically for `.pdf` files and PDF sidecars.
 4. **Metadata preview card** — Clean fallback card (and users can paste a screenshot with `Ctrl+V` or drop an image onto any card).
 
-Some Revit Drafting View `.rvt` files exported via API do **not** include an embedded preview. To batch-generate crisp 1024px JPEG sidecars **without installing any Revit add-in**:
+Some Revit Drafting View `.rvt` files exported via API do **not** include an embedded preview. To batch-generate **both** crisp 1024px `<filename>.jpg` thumbnails **and** `<filename>.uclassets.json` deep metadata sidecars **without installing any Revit add-in**:
 1. Open **Revit (2020–2026)** → **Manage** tab → **Dynamo**.
 2. Open `tools/revit-dynamo/UCLAssets_BatchThumbnails.dyn` (located under `app\tools\revit-dynamo\` in the Windows team package).
 3. Configure the inputs:
    - `IN[0]`: Source folder containing your `.rvt` / `.rfa` files (e.g., `\\Server\BIM\Details`)
-   - `IN[1]`: Leave blank `""` to write `<filename>.jpg` right next to each Revit file
+   - `IN[1]`: Leave blank `""` to write `<filename>.jpg` and `<filename>.uclassets.json` right next to each Revit file
    - `IN[2]`: `1024` (image width in pixels)
    - `IN[3]`: Set to `True` to run
    - `IN[4]`: `False` (skip existing thumbnails) or `True` (regenerate all)
-4. Click **Run** in Dynamo. Source files are opened read-only and closed without saving.
-5. Re-index or sync the Channel in UCLAssets — all new `.jpg` sidecars are automatically ingested into the shared `thumbs/` cache.
+4. Click **Run** in Dynamo. Source files are opened read-only and closed without saving (100% non-destructive).
+   - For `.rvt` drafting details, `<filename>.uclassets.json` captures **text notes, keynotes, filled regions, and detail items**.
+   - For `.rfa` families, it captures **category, host/placement type, materials, and nested families**.
+5. Re-index or sync the Channel in UCLAssets — all new `.jpg` thumbnails and `.uclassets.json` metadata sidecars are automatically ingested (and `.uclassets.json` files are hidden from the asset grid automatically).
 
 ---
 

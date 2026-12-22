@@ -61,6 +61,26 @@ export const QuickGuideModal: React.FC<QuickGuideModalProps> = ({ onClose }) => 
                 <strong>Drag Tray:</strong> A floating Windows tray that lets you drag pinned files
                 directly into Revit, AutoCAD, Rhino, or File Explorer.
               </li>
+              <li>
+                <strong>Auto-Tag Profile:</strong> A per-channel setting (under{' '}
+                <em>Channel Tools → Auto-Tag</em>) that tailors automatic tagging to your library
+                type (Details, Families, Hatches, or Documents) to avoid false tags.
+              </li>
+              <li>
+                <strong>Extracted Search Text:</strong> Callout notes, Revit family parameters, and
+                PDF Page 1 text pulled from files so deep search finds details even when filenames
+                are just numbers. Viewable in the Inspector.
+              </li>
+              <li>
+                <strong>Needs Classification:</strong> A quick filter pill showing assets that
+                couldn&rsquo;t be matched to a known manufacturer, material, or system yet for fast
+                review.
+              </li>
+              <li>
+                <strong>Material Transition:</strong> An automatic <em>Condition</em> tag applied to
+                details where two or more finish materials meet (e.g., tile meeting concrete or
+                plaster meeting metal).
+              </li>
             </ul>
           </section>
 

@@ -49,6 +49,9 @@ Instead, use either of these two methods:
 Revit **can** automatically upgrade older families (e.g., loading an `RVT 2022` family into Revit 2025), but Revit **cannot** open or load files saved in a **newer** version (e.g., loading an `RVT 2026` file into Revit 2024).
 - Always glance at the **`RVT 20XX`** badge on the card — or filter the Channel by **Revit Version** — to make sure the asset matches or is older than your installed version of Revit.
 
+> **Tip — Rich Family Metadata Without Opening Revit:**  
+> UCLAssets automatically reads **Category, Manufacturer, Model, Type names, Materials, and Type Catalog `.txt` files** directly from `.rfa` files without launching Revit — plus **Host / Placement** (`Wall-Hosted`, `Ceiling-Hosted`, `Face-Based`, `Freestanding`) when enriched via the optional Dynamo batch script.
+
 ---
 
 ## 3. Working with Revit Detail `.rvt` Files (Drafting Views & Schedules)
@@ -59,6 +62,12 @@ Many BIM teams store standard 2D details inside `.rvt` "container" files rather 
 3. In your open Revit project, go to **Insert → Insert from File → Insert Views from File**.
 4. Paste (`Ctrl+V`) the path into the File name box, click **Open**, and check the Drafting Views or Schedules you want to bring into your project.
 
+### How UCLAssets Searches & Auto-Tags Drafting Details (3-Tier Pipeline)
+Because Revit drafting detail `.rvt` files often have generic filenames (like `A5.01.rvt`), UCLAssets reads the actual callout notes inside your details using a 3-tier fallback pipeline:
+1. **Sidecar `.uclassets.json` from the Dynamo batch script** — Captures text notes, keynotes, filled regions, and detail items directly from the Revit view.
+2. **Sidecar `.pdf`** — UCLAssets reads Page 1 vector callouts automatically (no Revit required).
+3. **Sidecar `.png` / `.jpg`** — Optional built-in **Windows OCR** fallback on Windows 10/11 (run via **Channel Tools → Auto-Tag → Scan PDF / OCR Text**).
+
 ---
 
 ## 4. Working with AutoCAD (`.dwg`), Rhino (`.3dm`), and SketchUp (`.skp`)
@@ -67,6 +76,9 @@ Many BIM teams store standard 2D details inside `.rvt` "container" files rather 
 - **Rhino:** Drag `.3dm`, `.dwg`, or `.dxf` files from the **Drag Tray** directly into your Rhino viewport and choose *Insert* or *Import*.
 - **SketchUp:** Drag `.skp` components from the **Drag Tray** into your open SketchUp model, or click **Copy Path** → *File → Import*.
 - **Tip inside the Drag Tray:** You can also drag files *from* Windows Explorer onto the blue drop zone at the bottom of the Drag Tray to quickly copy their full `\\Server\...` UNC paths to your clipboard.
+
+> **Tip — Vendor CAD Details Without Folder Chaos:**  
+> You do not need to sort vendor `.dwg` / `.dxf` downloads into dozens of manufacturer subfolders. Drop them into a single Stream-watched CAD folder and browse them visually using **`Manufacturer` Key Cards** in UCLAssets. UCLAssets automatically recognizes company names, web URLs, and product lines inside filenames and drawing text (for example, *Kerdi* / *Ditra* → **Schlüter-Systems**, *Blueskin* → **Henry Company**).
 
 ---
 
