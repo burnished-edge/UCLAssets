@@ -50,6 +50,27 @@ function Get-ScriptVersionStamp {
 
 function Open-UCLAssetsBrowser {
     param([string]$Url)
+    $winW = 1280
+    $winH = 960
+    $winX = 80
+    $winY = 40
+    try {
+        $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $winW = [Math]::Min(1280, [Math]::Max(800, $wa.Width - 80))
+        $winH = [int][Math]::Round($winW * 3.0 / 4.0)
+        if ($winH -gt ($wa.Height - 60)) {
+            $winH = [Math]::Max(600, $wa.Height - 60)
+            $winW = [int][Math]::Round($winH * 4.0 / 3.0)
+        }
+        $winX = $wa.X + [Math]::Max(0, [int][Math]::Round(($wa.Width - $winW) / 2.0))
+        $winY = $wa.Y + [Math]::Max(0, [int][Math]::Round(($wa.Height - $winH) / 2.0))
+    } catch {}
+    $appArgs = @(
+        "--app=`"$Url`"",
+        "--window-size=$winW,$winH",
+        "--window-position=$winX,$winY"
+    )
+
     $edgeCandidates = @(
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
         "${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe",
@@ -58,7 +79,7 @@ function Open-UCLAssetsBrowser {
     $edge = $edgeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
     if ($edge) {
         try {
-            Start-Process -FilePath $edge -ArgumentList "--app=`"$Url`""
+            Start-Process -FilePath $edge -ArgumentList $appArgs
             return
         } catch {
             Write-StartupLog "Edge launch failed, trying fallback: $($_.Exception.Message)"
@@ -73,7 +94,7 @@ function Open-UCLAssetsBrowser {
     $chrome = $chromeCandidates | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Select-Object -First 1
     if ($chrome) {
         try {
-            Start-Process -FilePath $chrome -ArgumentList "--app=`"$Url`""
+            Start-Process -FilePath $chrome -ArgumentList $appArgs
             return
         } catch {
             Write-StartupLog "Chrome launch failed, falling back to default browser: $($_.Exception.Message)"

@@ -33,6 +33,21 @@ export const App: React.FC = () => {
   }, [init]);
 
   useEffect(() => {
+    try {
+      const w = window.outerWidth;
+      const h = window.outerHeight;
+      const availW = window.screen.availWidth;
+      const availH = window.screen.availHeight;
+      if (w > 0 && w < availW - 40 && h > Math.round(w * 0.78)) {
+        const targetH = Math.min(availH - 40, Math.round(w * 0.75));
+        window.resizeTo(w, targetH);
+      }
+    } catch {
+      // ignore if browser disallows programmatic resize
+    }
+  }, []);
+
+  useEffect(() => {
     let notified = false;
     const notifyClosing = () => {
       if (notified || useAppStore.getState().appStopped) return;
