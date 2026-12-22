@@ -53,17 +53,31 @@ if (fs.existsSync(path.join(root, 'tools'))) {
   copyRecursive(path.join(root, 'tools'), path.join(appDir, 'tools'));
 }
 
+// End-user PDF documentation placed right in the root folder for easy discovery on network shares
+const docPdfs = ['UCLAssets-Quick-Start.pdf', 'UCLAssets-User-Manual.pdf'];
+for (const pdf of docPdfs) {
+  const srcPdf = path.join(root, 'docs', pdf);
+  if (fs.existsSync(srcPdf)) {
+    copyRecursive(srcPdf, path.join(outDir, pdf));
+  }
+}
+
 const readmeText = [
   'UCLAssets - Zero-Install Windows Team Package',
   '=============================================',
+  '',
+  'Documentation (Included in This Folder)',
+  '---------------------------------------',
+  '- UCLAssets-Quick-Start.pdf  : 2-page quick start for first-time users',
+  '- UCLAssets-User-Manual.pdf  : Complete user guide, Revit/CAD/PAT workflows & troubleshooting',
   '',
   'Option A: Recommended Team Deployment (Shared Network Drive)',
   '------------------------------------------------------------',
   '1. Copy this entire UCLAssets-Windows folder to a shared network location',
   '   (e.g. \\\\Server\\BIM-Tools\\UCLAssets).',
   '2. (Optional) Copy uclassets.config.example.json to uclassets.config.json',
-  '   in this folder and set "sharedCatalogPath" to your shared catalog folder',
-  '   (e.g. "\\\\\\\\Server\\\\BIM-Library\\\\.uclassets").',
+  '   in this root folder (next to UCLAssets.vbs) and set "sharedCatalogPath"',
+  '   to your shared catalog folder (e.g. "\\\\\\\\Server\\\\BIM-Library\\\\.uclassets").',
   '3. Each teammate double-clicks Install-UCLAssets-Shortcut.cmd ONCE.',
   '   - Creates branded UCLAssets shortcuts on Desktop & Start Menu.',
   '   - Zero admin privileges, zero .exe binaries, safe for simultaneous use.',
