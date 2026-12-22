@@ -73,7 +73,9 @@ Have each teammate browse to `\\Server01\BIM-Tools\UCLAssets\` and double-click 
 
 ## 4. Indexing Folders & Auto-Tagging
 
-Inside any Channel, click **Index Folder** to scan one or more local or UNC folders and **all nested subfolders** in place:
+![BIM Admin Tools: Left — Index Folder modal with (1) UNC paths, (2) Folder Depth Key Mapping, (3) live subfolder progress; Right — Broken Paths Monitor with (4) Verify All Paths, (5) Bulk Find & Replace, (6) live Found/Missing disk check](images/ui-admin-tools.svg)
+
+Inside any Channel, click **Index Folder** to scan one or more local or UNC folders *(1)* and **all nested subfolders** *(3)* in place:
 
 > **Best Practice — Always Use UNC Paths (`\\Server\Share\...`) Instead of Mapped Drive Letters (`Z:\...`):**  
 > Different workstations often map the same server to different drive letters (`Z:\` vs. `S:\`). Indexing with `\\Server\BIM_Library\...` guarantees every teammate's **Open**, **Reveal**, and **Drag Tray** buttons resolve to the exact same file.

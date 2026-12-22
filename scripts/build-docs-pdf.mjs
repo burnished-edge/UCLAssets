@@ -102,6 +102,24 @@ function isTableSeparator(line) {
   return /^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(t);
 }
 
+function resolveImageDataUri(src) {
+  const clean = src.trim();
+  if (/^(https?:|data:)/i.test(clean)) return clean;
+  const fullPath = path.resolve(docsDir, clean);
+  if (!fs.existsSync(fullPath)) return null;
+  const ext = path.extname(fullPath).toLowerCase();
+  const mime =
+    ext === '.svg'
+      ? 'image/svg+xml'
+      : ext === '.png'
+        ? 'image/png'
+        : ext === '.jpg' || ext === '.jpeg'
+          ? 'image/jpeg'
+          : 'application/octet-stream';
+  const buf = fs.readFileSync(fullPath);
+  return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
 function markdownToHtml(md, { sectionId, sectionAnchors, stripNavFooter = true } = {}) {
   const lines = md.replace(/\r\n/g, '\n').split('\n');
   const out = [];
@@ -118,6 +136,23 @@ function markdownToHtml(md, { sectionId, sectionAnchors, stripNavFooter = true }
     }
 
     if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Standalone Markdown image: ![Caption](images/foo.svg)
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (imgMatch) {
+      const alt = imgMatch[1].trim();
+      const src = imgMatch[2].trim();
+      const dataUri = resolveImageDataUri(src);
+      if (dataUri) {
+        out.push(
+          `<figure class="ui-figure"><img src="${dataUri}" alt="${escapeHtml(alt)}" />${
+            alt ? `<figcaption>${escapeHtml(alt)}</figcaption>` : ''
+          }</figure>`
+        );
+      }
       i++;
       continue;
     }
@@ -212,7 +247,7 @@ function markdownToHtml(md, { sectionId, sectionAnchors, stripNavFooter = true }
           ? cur.match(/^\d+\.\s+(.+)$/)
           : cur.match(/^-\s+(.+)$/);
         if (topMatch) {
-          items.push({ text: topMatch[1], children: [] });
+          items.push({ text: topMatch[1], children: [], codeBlocks: [] });
           i++;
           continue;
         }
@@ -220,6 +255,18 @@ function markdownToHtml(md, { sectionId, sectionAnchors, stripNavFooter = true }
         if (subMatch && items.length > 0) {
           items[items.length - 1].children.push(subMatch[1]);
           i++;
+          continue;
+        }
+        // Indented fenced code block inside list item
+        if (/^\s{2,}```/.test(cur) && items.length > 0) {
+          const codeLines = [];
+          i++;
+          while (i < lines.length && !/^\s*```/.test(lines[i])) {
+            codeLines.push(lines[i].replace(/^\s{1,4}/, ''));
+            i++;
+          }
+          if (i < lines.length) i++;
+          items[items.length - 1].codeBlocks.push(codeLines.join('\n'));
           continue;
         }
         // Continuation line indented under current list item
@@ -238,7 +285,13 @@ function markdownToHtml(md, { sectionId, sectionAnchors, stripNavFooter = true }
                   .map((c) => `<li>${renderInline(c, sectionAnchors)}</li>`)
                   .join('')}</ul>`
               : '';
-          return `<li>${renderInline(it.text, sectionAnchors)}${sub}</li>`;
+          const codes =
+            it.codeBlocks.length > 0
+              ? it.codeBlocks
+                  .map((cb) => `<pre><code>${escapeHtml(cb)}</code></pre>`)
+                  .join('')
+              : '';
+          return `<li>${renderInline(it.text, sectionAnchors)}${codes}${sub}</li>`;
         })
         .join('');
       out.push(`<${tag}>${liHtml}</${tag}>`);
@@ -387,6 +440,29 @@ function buildStyles(compact = false) {
       background: #fff8eb;
       border: 1px solid #f4d49c;
       border-left: 4px solid #c67a00;
+    }
+    .ui-figure {
+      margin: ${compact ? '8px 0 10px 0' : '12px 0 14px 0'};
+      padding: ${compact ? '6px' : '8px'};
+      background: #f8fafc;
+      border: 1px solid #d9e2ec;
+      border-radius: 7px;
+      text-align: center;
+      break-inside: avoid;
+    }
+    .ui-figure img {
+      display: block;
+      width: 100%;
+      max-height: ${compact ? '3.3in' : '4.4in'};
+      height: auto;
+      object-fit: contain;
+      border-radius: 5px;
+    }
+    .ui-figure figcaption {
+      margin-top: 6px;
+      font-size: ${compact ? '8.1pt' : '8.6pt'};
+      color: #52606d;
+      font-style: italic;
     }
     .banner-header {
       display: flex;

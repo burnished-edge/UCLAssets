@@ -61,13 +61,15 @@ You can also create Desktop and Start Menu shortcuts later from inside the app u
 
 ## 4. First Launch: Connecting to Your Catalog
 
+![UCLAssets Shared Catalog Folder setup dialog: (1) Join vs. Create mode tabs, (2) Catalog folder path & Browse button, (3) Live Test Path confirmation, (4) Connect buttons](images/ui-setup-catalog.svg)
+
 - **If your BIM manager pre-configured `uclassets.config.json`:** UCLAssets connects automatically to your team's Shared Catalog on first launch. You will immediately see your team's **Channels** on the Home screen.
 - **If the "Shared Catalog Folder" dialog appears:**
   1. **Joining an existing team library (most users):**
-     - Stay on the **Join Existing Team Catalog** tab.
-     - Click **Browse** (or paste the network folder path your BIM manager gave you, such as `\\Server\BIM-Library\.uclassets`).
-     - Click **Test Path** to confirm it says *"Existing catalog found"* and shows whether your access is **Read & Write** or **Read-Only**.
-     - Click **Connect to Catalog**.
+     - Stay on the **Join Existing Team Catalog** tab *(1)*.
+     - Click **Browse** *(2)* (or paste the network folder path your BIM manager gave you, such as `\\Server\BIM-Library\.uclassets`).
+     - Click **Test Path** *(4)* to confirm the green box *(3)* says *"Existing catalog found"* and shows whether your access is **Read & Write** or **Read-Only**.
+     - Click **Connect to Catalog** *(4)*.
   2. **Creating a brand-new catalog (BIM leads or solo testing):**
      - Switch to the **Create New Catalog** tab.
      - Pick an empty shared folder (for a team) or a local folder such as `C:\Users\YourName\UCLAssets-Catalog` (for trying UCLAssets on your own PC).

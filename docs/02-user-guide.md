@@ -6,22 +6,24 @@ This guide covers everything you need for day-to-day work in UCLAssets: finding 
 
 ## 1. Navigating the Interface
 
-UCLAssets is organized into four clean areas:
+![UCLAssets main workspace: (1) Left Navigation Rail, (2) Global Search Bar, (3) Top-Right Controls, (4) Main Canvas with Key Cards, Filters & Asset Cards, (5) Contextual Right Panel (Inspector)](images/ui-workspace-overview.svg)
 
-1. **Left Navigation Rail** *(collapsible via `<` / `>`)*:
+UCLAssets is organized into five clear areas matching the numbered badges above:
+
+1. **Left Navigation Rail** *(1, collapsible via `<` / `>`)*:
    - **Home** — Your team's Channels and Channel Groups.
    - **Stream Watchers** — Automatic folder-sync rules (for keeping Channels up to date).
    - **Broken Paths** — Monitor for moved or missing files on the network.
    - **Palettes** — Quick access to Shared Team Palettes (people icon) and your Personal Palettes (person icon), plus **`+`** to create a new Palette.
    - **Settings** & **Quit App** — Catalog connection, backups, hover tooltips, shortcuts, and clean shutdown.
-2. **Top Bar:**
-   - **Global Search Bar** (shortcut: `/`) — Searches across all Channels or within the current Channel.
+2. **Global Search Bar** *(2, shortcut: `/`)* — Searches across all Channels or within the current Channel (`in: Channel Name`).
+3. **Top-Right Controls** *(3)*:
    - **Drag Tray** — Opens the floating Windows Drag-to-Revit/CAD Tray (shows a badge count of pinned files).
    - **`?` Quick Guide** — Built-in glossary and keyboard shortcuts reference.
    - **Theme Toggle** — Switch between Dark Mode and Light Mode.
    - **Status Pill** — Shows `Shared Sync` (green), `Read-Only` (amber), or `Not Connected` (red). Click it anytime to view or switch your Shared Catalog folder.
-3. **Main Canvas (Center):** Displays Channel cards, Key Cards, filter bar, and your asset grid or compact list.
-4. **Contextual Right Panel (Lens):** Slides open when you click an item or tool, with tabs for **Inspector**, **Related**, **Channel Tools** (in a Channel), and **PDF Export** (in a Palette). Press `Esc` to close it.
+4. **Main Canvas (Center)** *(4)* — Displays Channel header actions (`Index Folder`, `Add URL`, `Channel Tools`), Key Cards, the faceted filter bar, and your asset grid or compact list.
+5. **Contextual Right Panel (Lens)** *(5)* — Slides open when you click an item or tool, with tabs for **Inspector**, **Related**, **Channel Tools** (in a Channel), and **PDF Export** (in a Palette). Press `Esc` to close it.
 
 ---
 

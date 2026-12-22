@@ -26,6 +26,8 @@ If you are new to Revit or architectural libraries, here is what the file badges
 
 ## 2. How to Load a Revit Family (`.rfa`) — Avoiding the #1 Beginner Mistake
 
+![Loading a Revit Family (.rfa) into Revit: (1) Primary Drag Tray button in Inspector, (2) Copy Path alternative, (3) Floating Windows Drag Tray window, (4) Drag-and-drop straight onto your open Revit project canvas](images/ui-drag-tray-revit.svg)
+
 > **Important for Revit Beginners:**  
 > Do **not** click **Open** on a `.rfa` file if you want to place it inside your current building model. Clicking **Open** launches the `.rfa` in Revit's **Family Editor** (for modifying the family itself), rather than loading it into your project.
 
@@ -33,13 +35,13 @@ Instead, use either of these two methods:
 
 ### Method A: Drag-to-Revit Tray (Fastest)
 1. In UCLAssets, select one or more `.rfa` files (hold `Ctrl` or `Shift` to select multiple).
-2. Click **Drag Tray** in the top bar (or in the Inspector panel, where **Drag Tray** is highlighted as the primary action for `.rfa` and `.dwg` files).
-3. The compact **UCLAssets Drag Tray** window floats on top of your screen.
-4. Click and drag any card from the Drag Tray **directly onto your open Revit project canvas** (or drag the blue **Drag All Pinned Files Out** button to load all pinned families at once).
+2. Click **Drag Tray** *(1)* in the top bar (or in the Inspector panel, where **Drag Tray** is highlighted as the primary action for `.rfa` and `.dwg` files).
+3. The compact **UCLAssets Drag Tray** window *(3)* floats on top of your screen.
+4. Click and drag any card from the Drag Tray **directly onto your open Revit project canvas** *(4)* (or drag the blue **Drag All Pinned Files Out** button to load all pinned families at once).
 5. Revit automatically loads the family into your project — place it just like any standard component!
 
 ### Method B: Copy Path → Load Family (Works Anywhere)
-1. Click **Copy Path** on the `.rfa` card (hover icon, right-click menu, or Inspector).
+1. Click **Copy Path** *(2)* on the `.rfa` card (hover icon, right-click menu, or Inspector).
 2. In Revit, go to the **Insert** tab → click **Load Family**.
 3. Click inside the **File name** box at the bottom of the dialog, press **`Ctrl+V`**, and press **Enter**.
 
@@ -69,6 +71,8 @@ Many BIM teams store standard 2D details inside `.rvt` "container" files rather 
 ---
 
 ## 5. Using the PAT & Bluebeam BHX Hatch Manager
+
+![PAT & Bluebeam BHX Hatch Manager: (1) Multi-pattern selector & Split tool, (2) Live Vector Scale Tester, (3) Syntax Linter & Auto-Fix, (4) Inline single-pattern metadata editor, (5) Palette batch compiler for Revit .pat & Bluebeam .bhx](images/ui-pat-hatch-manager.svg)
 
 Architects and drafters frequently deal with broken `.pat` hatch files (bad line lengths, missing Revit `;%TYPE=DRAFTING` or `;%TYPE=MODEL` headers, wrong imperial/metric units, or huge multi-pattern files that are hard to browse).
 

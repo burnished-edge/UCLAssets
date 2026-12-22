@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" width="920" height="380" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif">
+  <rect x="2" y="2" width="916" height="376" rx="10" fill="#0f1216" stroke="#2c3643" stroke-width="1.2"/>
+
+  <!-- LEFT: Index Folder & Auto-Tagging Modal -->
+  <rect x="18" y="18" width="430" height="344" rx="8" fill="#161b21" stroke="#252e3a"/>
+  <text x="34" y="42" fill="#eef2f6" font-size="12.5" font-weight="700">Index Folders or Files (Non-Destructive)</text>
+  <line x1="18" y1="54" x2="448" y2="54" stroke="#252e3a"/>
+
+  <text x="34" y="74" fill="#a2aebc" font-size="9.5" font-weight="600">Folder / File Paths (use UNC paths for teams)</text>
+  <rect x="34" y="81" width="322" height="44" rx="5" fill="#11151a" stroke="#2774ae"/>
+  <text x="44" y="99" fill="#eef2f6" font-size="9.5" font-family="Consolas, monospace">\\Server01\BIM_Library\Revit_Details</text>
+  <text x="44" y="115" fill="#707d8c" font-size="9" font-family="Consolas, monospace">\\Server01\BIM_Library\Standard_Families</text>
+  <rect x="364" y="81" width="68" height="26" rx="5" fill="#1d242c" stroke="#2f3b49"/>
+  <text x="398" y="97.5" fill="#eef2f6" font-size="9.5" text-anchor="middle">Browse</text>
+
+  <text x="34" y="146" fill="#a2aebc" font-size="9.5" font-weight="600">Folder Hierarchy Auto-Tagging</text>
+  <rect x="34" y="153" width="398" height="26" rx="5" fill="#11151a" stroke="#2f3b49"/>
+  <text x="44" y="170" fill="#eef2f6" font-size="9.8">Map folder depth levels to custom Tag Keys ▾</text>
+
+  <text x="34" y="198" fill="#a2aebc" font-size="9.5" font-weight="600">Depth Key Mapping (outer → inner)</text>
+  <rect x="34" y="205" width="398" height="26" rx="5" fill="#11151a" stroke="#2774ae"/>
+  <text x="44" y="222" fill="#eef2f6" font-size="10">Discipline, Category, Subcategory</text>
+
+  <!-- Live Subfolder Indexing Progress Card -->
+  <rect x="34" y="246" width="398" height="62" rx="6" fill="#1d242c" stroke="#2f3b49"/>
+  <text x="46" y="266" fill="#eef2f6" font-size="10" font-weight="700">Indexed 184 / 240 file(s) across 19 subfolder(s)</text>
+  <text x="420" y="266" fill="#9bc9eb" font-size="10" text-anchor="end" font-family="Consolas, monospace">77%</text>
+  <rect x="46" y="276" width="374" height="8" rx="4" fill="#11151a"/>
+  <rect x="46" y="276" width="288" height="8" rx="4" fill="#2774ae"/>
+  <text x="46" y="299" fill="#707d8c" font-size="8.8" font-family="Consolas, monospace">Processing: CurtainWall_Head_A5.01.rvt</text>
+
+  <rect x="328" y="320" width="104" height="28" rx="5" fill="#2774ae"/>
+  <text x="380" y="338" fill="#fff" font-size="10" text-anchor="middle" font-weight="600">Index in Place</text>
+
+  <!-- RIGHT: Broken Paths Monitor & Bulk Find/Replace -->
+  <rect x="466" y="18" width="436" height="344" rx="8" fill="#161b21" stroke="#252e3a"/>
+  <text x="482" y="42" fill="#eef2f6" font-size="12.5" font-weight="700">Broken Paths &amp; Bulk Path Repair</text>
+  <rect x="760" y="24" width="128" height="24" rx="5" fill="#2774ae"/>
+  <text x="824" y="39.5" fill="#fff" font-size="9.2" text-anchor="middle" font-weight="600">↻ Verify All Paths Now</text>
+  <line x1="466" y1="54" x2="902" y2="54" stroke="#252e3a"/>
+
+  <text x="482" y="74" fill="#a2aebc" font-size="9.5" font-weight="600">Find Prefix / Segment</text>
+  <rect x="482" y="81" width="196" height="26" rx="5" fill="#11151a" stroke="#2f3b49"/>
+  <text x="490" y="98" fill="#eef2f6" font-size="9.5" font-family="Consolas, monospace">Z:\BIM_Lib\</text>
+
+  <text x="690" y="74" fill="#a2aebc" font-size="9.5" font-weight="600">Replace With (UNC)</text>
+  <rect x="690" y="81" width="198" height="26" rx="5" fill="#11151a" stroke="#2774ae"/>
+  <text x="698" y="98" fill="#eef2f6" font-size="9.5" font-family="Consolas, monospace">\\Server02\BIM_Lib\</text>
+
+  <rect x="752" y="116" width="136" height="24" rx="5" fill="#1d242c" stroke="#2f3b49"/>
+  <text x="820" y="131.5" fill="#eef2f6" font-size="9.3" text-anchor="middle">Preview Replacements</text>
+
+  <!-- Preview Table -->
+  <text x="482" y="160" fill="#eef2f6" font-size="10" font-weight="700">Preview (3 matches, 3 verified on disk)</text>
+  <rect x="482" y="169" width="406" height="138" rx="6" fill="#11151a" stroke="#252e3a"/>
+
+  <rect x="483" y="170" width="404" height="22" rx="5" fill="#1d242c"/>
+  <text x="492" y="185" fill="#a2aebc" font-size="8.8" font-weight="700">Asset</text>
+  <text x="588" y="185" fill="#a2aebc" font-size="8.8" font-weight="700">New Path</text>
+  <text x="840" y="185" fill="#a2aebc" font-size="8.8" font-weight="700">Check</text>
+
+  <line x1="482" y1="226" x2="888" y2="226" stroke="#1f2833"/>
+  <line x1="482" y1="262" x2="888" y2="262" stroke="#1f2833"/>
+
+  <text x="492" y="212" fill="#eef2f6" font-size="9">Door_36x84</text>
+  <text x="588" y="212" fill="#a2aebc" font-size="8.3" font-family="Consolas, monospace">\\Server02\BIM_Lib\Doors\Door_36x84.rfa</text>
+  <text x="842" y="212" fill="#2ea066" font-size="9" font-weight="700">Found</text>
+
+  <text x="492" y="248" fill="#eef2f6" font-size="9">CW_Head_A5</text>
+  <text x="588" y="248" fill="#a2aebc" font-size="8.3" font-family="Consolas, monospace">\\Server02\BIM_Lib\Details\CW_Head.rvt</text>
+  <text x="842" y="248" fill="#2ea066" font-size="9" font-weight="700">Found</text>
+
+  <text x="492" y="284" fill="#eef2f6" font-size="9">Brick_4x8</text>
+  <text x="588" y="284" fill="#a2aebc" font-size="8.3" font-family="Consolas, monospace">\\Server02\BIM_Lib\Hatches\Brick.pat</text>
+  <text x="842" y="284" fill="#2ea066" font-size="9" font-weight="700">Found</text>
+
+  <rect x="752" y="320" width="136" height="28" rx="5" fill="#2774ae"/>
+  <text x="820" y="338" fill="#fff" font-size="10" text-anchor="middle" font-weight="600">Apply to 3 Item(s)</text>
+
+  <!-- Callout Badges -->
+  <circle cx="436" cy="94" r="11.5" fill="#d9a426" stroke="#0f1216" stroke-width="2"/>
+  <text x="436" y="98.5" fill="#102a43" font-size="11" font-weight="800" text-anchor="middle">1</text>
+
+  <circle cx="436" cy="218" r="11.5" fill="#d9a426" stroke="#0f1216" stroke-width="2"/>
+  <text x="436" y="222.5" fill="#102a43" font-size="11" font-weight="800" text-anchor="middle">2</text>
+
+  <circle cx="436" cy="274" r="11.5" fill="#d9a426" stroke="#0f1216" stroke-width="2"/>
+  <text x="436" y="278.5" fill="#102a43" font-size="11" font-weight="800" text-anchor="middle">3</text>
+
+  <circle cx="892" cy="36" r="11.5" fill="#d9a426" stroke="#0f1216" stroke-width="2"/>
+  <text x="892" y="40.5" fill="#102a43" font-size="11" font-weight="800" text-anchor="middle">4</text>
+
+  <circle cx="892" cy="94" r="11.5" fill="#d9a426" stroke="#0f1216" stroke-width="2"/>
+  <text x="892" y="98.5" fill="#102a43" font-size="11" font-weight="800" text-anchor="middle">5</text>
+
+  <circle cx="892" cy="212" r="11.5" fill="#d9a426" stroke="#0f1216" stroke-width="2"/>
+  <text x="892" y="216.5" fill="#102a43" font-size="11" font-weight="800" text-anchor="middle">6</text>
+</svg>
