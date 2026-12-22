@@ -1,16 +1,19 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
   GripVertical,
+  HelpCircle,
   Moon,
   Search,
   Sun,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { QuickGuideModal } from './QuickGuideModal';
 
 export const TopBar: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [showGuide, setShowGuide] = useState(false);
 
   const searchQuery = useAppStore((s) => s.searchQuery);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
@@ -115,6 +118,15 @@ export const TopBar: React.FC = () => {
 
           <button
             className="icon-btn"
+            onClick={() => setShowGuide(true)}
+            title="Open Quick Guide, glossary & keyboard shortcuts"
+            aria-label="Quick Guide"
+          >
+            <HelpCircle size={16} />
+          </button>
+
+          <button
+            className="icon-btn"
             onClick={() => void setTheme(theme === 'dark' ? 'light' : 'dark')}
             title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
             aria-label="Toggle theme"
@@ -140,6 +152,8 @@ export const TopBar: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {showGuide && <QuickGuideModal onClose={() => setShowGuide(false)} />}
 
       {activeChannel && (keyCardPath.length > 0 || activeFilterPills.length > 0) && (
         <div className="subbar">

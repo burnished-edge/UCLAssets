@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Clipboard,
   Copy,
@@ -17,7 +17,6 @@ import { v4 as uuidv4 } from 'uuid';
 import { api, withTokenQuery } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { PatManagerPanel } from './PatManagerPanel';
-import { PreviewLightboxModal } from './PreviewLightboxModal';
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
@@ -39,14 +38,15 @@ export const InspectorLens: React.FC = () => {
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
   const sendToDragTray = useAppStore((s) => s.sendToDragTray);
+  const openLightbox = useAppStore((s) => s.openLightbox);
   const addToast = useAppStore((s) => s.addToast);
 
   const [newTagKey, setNewTagKey] = useState('');
   const [newTagVal, setNewTagVal] = useState('');
   const [commentText, setCommentText] = useState('');
-  const [showLightbox, setShowLightbox] = useState(false);
 
   const item = focusedItemId ? catalog.items[focusedItemId] : null;
+  const uploadFnRef = useRef<(dataUrl: string) => Promise<void>>(async () => {});
 
   const uploadImageDataUrl = async (dataUrl: string) => {
     if (!item || status?.readOnly) return;
@@ -63,8 +63,12 @@ export const InspectorLens: React.FC = () => {
     }
   };
 
+  uploadFnRef.current = uploadImageDataUrl;
+
+  const hasWritableItem = Boolean(item && !status?.readOnly);
+
   useEffect(() => {
-    if (!item || status?.readOnly) return;
+    if (!hasWritableItem) return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -73,7 +77,7 @@ export const InspectorLens: React.FC = () => {
           const blob = clip.getAsFile();
           if (!blob) continue;
           const reader = new FileReader();
-          reader.onload = () => void uploadImageDataUrl(String(reader.result));
+          reader.onload = () => void uploadFnRef.current(String(reader.result));
           reader.readAsDataURL(blob);
           e.preventDefault();
           break;
@@ -82,7 +86,7 @@ export const InspectorLens: React.FC = () => {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  });
+  }, [hasWritableItem]);
 
   if (!item) {
     return (
@@ -199,14 +203,14 @@ export const InspectorLens: React.FC = () => {
             background: item.thumbnailId ? 'var(--card-thumb-bg)' : 'var(--bg-surface-elevated)',
           }}
           onClick={() => {
-            if (canExpandPreview) setShowLightbox(true);
+            if (canExpandPreview) openLightbox(item.id);
           }}
           role={canExpandPreview ? 'button' : undefined}
           tabIndex={canExpandPreview ? 0 : undefined}
           onKeyDown={(e) => {
             if (canExpandPreview && (e.key === 'Enter' || e.key === ' ')) {
               e.preventDefault();
-              setShowLightbox(true);
+              openLightbox(item.id);
             }
           }}
           title={canExpandPreview ? 'Click to pop out a larger scalable preview window' : undefined}
@@ -267,10 +271,6 @@ export const InspectorLens: React.FC = () => {
         )}
       </div>
 
-      {showLightbox && (
-        <PreviewLightboxModal item={item} onClose={() => setShowLightbox(false)} />
-      )}
-
       {item.itemType === 'file' && item.fileExtension.toLowerCase() === 'pat' && (
         <PatManagerPanel item={item} />
       )}
@@ -291,54 +291,79 @@ export const InspectorLens: React.FC = () => {
         >
           {item.filePath}
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          <button
-            className="btn btn-sm btn-primary"
-            onClick={() =>
-              item.itemType === 'url'
-                ? window.open(item.filePath, '_blank', 'noopener')
-                : item.metadata.targetUrl
-                ? window.open(item.metadata.targetUrl, '_blank', 'noopener')
-                : void api.openFile(item.filePath)
-            }
-            title={
-              item.itemType === 'url' || item.metadata.targetUrl
-                ? 'Open this URL in your web browser'
-                : 'Open this file in its default Windows application'
-            }
-          >
-            <ExternalLink size={12} /> Open
-          </button>
-          {item.itemType === 'file' && (
-            <button
-              className="btn btn-sm"
-              onClick={() => void api.revealFile(item.filePath)}
-              title="Open Windows Explorer and highlight this source file"
-            >
-              <FolderOpen size={12} /> Reveal
-            </button>
-          )}
-          <button
-            className="btn btn-sm"
-            onClick={async () => {
-              try {
-                await navigator.clipboard?.writeText(item.filePath);
-              } catch {
-                // ignore
-              }
-              await api.copyPath(item.filePath);
-              addToast('Copied path', 'success');
-            }}
-            title="Copy the full local or UNC file path to your clipboard"
-          >
-            <Copy size={12} /> Copy Path
-          </button>
-          {item.itemType === 'file' && (
-            <button className="btn btn-sm" onClick={() => void sendToDragTray([item.id], true)}>
-              <GripVertical size={12} /> Drag Tray
-            </button>
-          )}
-        </div>
+        {(() => {
+          const extLower = item.fileExtension.toLowerCase();
+          const preferDragTray = item.itemType === 'file' && (extLower === 'rfa' || extLower === 'dwg');
+          return (
+            <>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <button
+                  className={`btn btn-sm ${preferDragTray ? '' : 'btn-primary'}`}
+                  onClick={() =>
+                    item.itemType === 'url'
+                      ? window.open(item.filePath, '_blank', 'noopener')
+                      : item.metadata.targetUrl
+                      ? window.open(item.metadata.targetUrl, '_blank', 'noopener')
+                      : void api.openFile(item.filePath)
+                  }
+                  title={
+                    item.itemType === 'url' || item.metadata.targetUrl
+                      ? 'Open this URL in your web browser'
+                      : extLower === 'rfa'
+                      ? 'Opens the family in the Revit Family Editor. To load it into your open project, use Drag Tray or Copy Path -> Revit Insert -> Load Family.'
+                      : 'Open this file in its default Windows application'
+                  }
+                >
+                  <ExternalLink size={12} /> Open
+                </button>
+                {item.itemType === 'file' && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => void api.revealFile(item.filePath)}
+                    title="Open Windows Explorer and highlight this source file"
+                  >
+                    <FolderOpen size={12} /> Reveal
+                  </button>
+                )}
+                <button
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard?.writeText(item.filePath);
+                    } catch {
+                      // ignore
+                    }
+                    await api.copyPath(item.filePath);
+                    addToast('Copied path', 'success');
+                  }}
+                  title="Copy the full local or UNC file path to your clipboard"
+                >
+                  <Copy size={12} /> Copy Path
+                </button>
+                {item.itemType === 'file' && (
+                  <button
+                    className={`btn btn-sm ${preferDragTray ? 'btn-primary' : ''}`}
+                    onClick={() => void sendToDragTray([item.id], true)}
+                    title={
+                      extLower === 'rfa'
+                        ? 'Pin this Revit family to the Drag Tray to drag directly into your open Revit project'
+                        : 'Pin this file to the Windows Drag-to-Revit/CAD Tray'
+                    }
+                  >
+                    <GripVertical size={12} /> Drag Tray
+                  </button>
+                )}
+              </div>
+              {extLower === 'rfa' && (
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                  To load a Revit Family (<code className="mono">.rfa</code>) into your open project,
+                  use <strong>Drag Tray</strong> or <strong>Copy Path</strong> → Revit{' '}
+                  <em>Insert → Load Family</em>. <strong>Open</strong> launches it in the Family Editor.
+                </div>
+              )}
+            </>
+          );
+        })()}
       </div>
 
       {/* Compatibility Metadata */}

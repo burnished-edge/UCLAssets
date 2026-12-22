@@ -1,4 +1,4 @@
 {
   "sharedCatalogPath": "\\\\YOUR-SERVER\\BIM-Library\\.uclassets",
-  "comment": "Copy this file to uclassets.config.json next to Start-UCLAssets.ps1 to pre-seed a default network catalog path for all users."
+  "comment": "Copy this file to uclassets.config.json in the root UCLAssets folder (next to UCLAssets.vbs) to pre-seed a default network catalog path for all users."
 }

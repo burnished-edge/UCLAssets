@@ -273,6 +273,7 @@ function Invoke-HandleHttpClient {
             $since = -1
             if ($req.Query['since']) { [void][int]::TryParse($req.Query['since'], [ref]$since) }
             $st['changed'] = ($since -lt 0 -or $st['revision'] -ne $since)
+            $st['dragTrayCount'] = $Ctx.DragTrayItemIds.Count
             Send-HttpJson $stream 200 $st
         }
         elseif ($pathname -eq '/api/ops' -and $method -eq 'POST') {

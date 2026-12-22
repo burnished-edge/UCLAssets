@@ -74,6 +74,7 @@ interface AppStoreState {
 
   selectedItemIds: string[];
   focusedItemId: string | null;
+  lightboxItemId: string | null;
   rightLens: RightLensTab;
   showSetupModal: boolean;
   dragTrayCount: number;
@@ -101,6 +102,7 @@ interface AppStoreState {
   selectItem: (itemId: string, multi?: boolean, rangeItems?: ContentItem[]) => void;
   setSelectedItemIds: (ids: string[]) => void;
   clearSelection: () => void;
+  openLightbox: (itemId: string | null) => void;
   setRightLens: (lens: RightLensTab) => void;
   setShowSetupModal: (show: boolean) => void;
   setPendingIndexFolder: (pending: { channelId: string; folderPath: string } | null) => void;
@@ -217,6 +219,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (!currentStatus?.connected) return;
       try {
         const res = await api.syncStatus(currentStatus.revision);
+        if (typeof res.dragTrayCount === 'number' && res.dragTrayCount !== get().dragTrayCount) {
+          set({ dragTrayCount: res.dragTrayCount });
+        }
         if (res.changed) {
           await get().refreshCatalog();
         }
@@ -262,6 +267,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     selectedItemIds: [],
     focusedItemId: null,
+    lightboxItemId: null,
     rightLens: null,
     showSetupModal: false,
     dragTrayCount: 0,
@@ -442,8 +448,22 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     setGridZoom: (zoom) => set({ gridZoom: Math.min(5, Math.max(1, zoom)) }),
 
-    selectItem: (itemId, multi = false) => {
+    selectItem: (itemId, multi = false, rangeItems) => {
       set((s) => {
+        if (rangeItems && rangeItems.length > 0 && s.focusedItemId) {
+          const anchorIdx = rangeItems.findIndex((it) => it.id === s.focusedItemId);
+          const targetIdx = rangeItems.findIndex((it) => it.id === itemId);
+          if (anchorIdx !== -1 && targetIdx !== -1) {
+            const lo = Math.min(anchorIdx, targetIdx);
+            const hi = Math.max(anchorIdx, targetIdx);
+            const rangeIds = rangeItems.slice(lo, hi + 1).map((it) => it.id);
+            return {
+              selectedItemIds: rangeIds,
+              focusedItemId: itemId,
+              rightLens: s.rightLens ?? 'inspector',
+            };
+          }
+        }
         if (multi) {
           const exists = s.selectedItemIds.includes(itemId);
           const next = exists
@@ -470,6 +490,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set({ selectedItemIds: ids, focusedItemId: ids[0] ?? null }),
 
     clearSelection: () => set({ selectedItemIds: [], focusedItemId: null }),
+
+    openLightbox: (itemId) => set({ lightboxItemId: itemId }),
 
     setRightLens: (lens) => set({ rightLens: lens }),
 
@@ -531,6 +553,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     sendToDragTray: async (itemIds, openTray = false) => {
+      if (itemIds.length === 0) {
+        if (openTray) {
+          const openRes = await api.openDragTray();
+          if (Array.isArray(openRes.itemIds)) {
+            set({ dragTrayCount: openRes.itemIds.length });
+          }
+          if (!openRes.supported && openRes.message) {
+            get().addToast(openRes.message, 'info');
+          }
+        }
+        return;
+      }
       const validIds = itemIds.filter((id) => get().catalog.items[id]?.itemType === 'file');
       if (validIds.length === 0) {
         get().addToast('Only file items can be sent to the Drag Tray.', 'error');

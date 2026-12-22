@@ -222,6 +222,7 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
         sendJson(res, 200, {
           ...status,
           changed: Number.isFinite(since) ? status.revision !== since : true,
+          dragTrayCount: ctx.dragTrayItemIds.length,
         });
         return;
       }

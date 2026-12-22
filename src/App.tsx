@@ -7,6 +7,7 @@ import { GlobalTooltipLayer } from './components/GlobalTooltipLayer';
 import { HomeChannelsView } from './components/HomeChannelsView';
 import { LeftNavRail } from './components/LeftNavRail';
 import { PaletteView } from './components/PaletteView';
+import { PreviewLightboxModal } from './components/PreviewLightboxModal';
 import { RightLensPanel } from './components/RightLensPanel';
 import { SettingsView } from './components/SettingsView';
 import { SetupCatalogModal } from './components/SetupCatalogModal';
@@ -17,10 +18,13 @@ export const App: React.FC = () => {
   const loading = useAppStore((s) => s.loading);
   const appStopped = useAppStore((s) => s.appStopped);
   const route = useAppStore((s) => s.route);
+  const catalog = useAppStore((s) => s.catalog);
   const init = useAppStore((s) => s.init);
   const rightLens = useAppStore((s) => s.rightLens);
   const setRightLens = useAppStore((s) => s.setRightLens);
   const clearSelection = useAppStore((s) => s.clearSelection);
+  const lightboxItemId = useAppStore((s) => s.lightboxItemId);
+  const openLightbox = useAppStore((s) => s.openLightbox);
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
 
@@ -55,6 +59,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (useAppStore.getState().lightboxItemId) return;
         if (rightLens) setRightLens(null);
         else clearSelection();
       }
@@ -70,13 +75,16 @@ export const App: React.FC = () => {
           <h2 style={{ margin: '0 0 8px' }}>UCLAssets Has Been Stopped</h2>
           <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 13 }}>
             The local UCLAssets service has exited cleanly. You can close this window and relaunch
-            anytime using <code className="mono">Launch-UCLAssets.cmd</code> or{' '}
-            <code className="mono">Launch-UCLAssets.vbs</code>.
+            anytime using the <strong>UCLAssets</strong> shortcut,{' '}
+            <code className="mono">UCLAssets.vbs</code>, or{' '}
+            <code className="mono">UCLAssets.cmd</code>.
           </p>
         </div>
       </div>
     );
   }
+
+  const lightboxItem = lightboxItemId ? catalog.items[lightboxItemId] : null;
 
   return (
     <div className="app-shell">
@@ -107,6 +115,9 @@ export const App: React.FC = () => {
         </div>
       </div>
 
+      {lightboxItem && (
+        <PreviewLightboxModal item={lightboxItem} onClose={() => openLightbox(null)} />
+      )}
       <SetupCatalogModal />
       <GlobalTooltipLayer />
 

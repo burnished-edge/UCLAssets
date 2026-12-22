@@ -67,16 +67,19 @@ function Invoke-TrayApiPost {
             <TextBlock Text="Drag any card below directly into Revit, AutoCAD, Rhino, or Explorer." FontSize="11" Foreground="#A2AEBC" TextWrapping="Wrap" Margin="0,4,0,0"/>
         </StackPanel>
 
-        <ListBox Name="ItemList" Grid.Row="1" Background="#11151A" BorderBrush="#2A3441" BorderThickness="1" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-            <ListBox.ItemContainerStyle>
-                <Style TargetType="ListBoxItem">
-                    <Setter Property="Padding" Value="6"/>
-                    <Setter Property="Margin" Value="2"/>
-                    <Setter Property="Background" Value="#1D242C"/>
-                    <Setter Property="Foreground" Value="#EEF2F6"/>
-                </Style>
-            </ListBox.ItemContainerStyle>
-        </ListBox>
+        <Grid Grid.Row="1">
+            <ListBox Name="ItemList" Background="#11151A" BorderBrush="#2A3441" BorderThickness="1" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="Padding" Value="6"/>
+                        <Setter Property="Margin" Value="2"/>
+                        <Setter Property="Background" Value="#1D242C"/>
+                        <Setter Property="Foreground" Value="#EEF2F6"/>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+            </ListBox>
+            <TextBlock Name="EmptyHint" Text="No files pinned yet. Select files in UCLAssets and click Drag Tray, or right-click -&gt; Send to Drag Tray." FontSize="11" Foreground="#7E8C9B" TextAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="18" IsHitTestVisible="False" Visibility="Collapsed"/>
+        </Grid>
 
         <Border Name="DropInZone" Grid.Row="2" AllowDrop="True" Margin="0,10,0,8" Padding="10" CornerRadius="6" Background="#11151A" BorderBrush="#2774AE" BorderThickness="1">
             <TextBlock Text="Tip: Drop files here to copy real UNC paths to Clipboard" FontSize="11" Foreground="#A2AEBC" TextAlignment="Center" TextWrapping="Wrap"/>
@@ -90,16 +93,19 @@ function Invoke-TrayApiPost {
 $reader = New-Object System.Xml.XmlNodeReader($xaml)
 $window = [Windows.Markup.XamlReader]::Load($reader)
 $itemList = $window.FindName('ItemList')
+$emptyHint = $window.FindName('EmptyHint')
 $btnClear = $window.FindName('BtnClear')
 $btnDragAll = $window.FindName('BtnDragAll')
 $dropInZone = $window.FindName('DropInZone')
+$script:LastSig = $null
 
 $refreshItems = {
     try {
         $res = Invoke-TrayApiGet '/api/drag-tray/items'
-        $items = $res['items']
+        $items = @($res['items'])
+        $emptyHint.Visibility = if ($items.Count -eq 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $sig = ($items | ForEach-Object { $_['id'] }) -join ','
-        if ($sig -eq $script:LastSig) { return }
+        if ($null -ne $script:LastSig -and $sig -eq $script:LastSig) { return }
         $script:LastSig = $sig
         $itemList.Items.Clear()
         foreach ($it in $items) {

@@ -106,7 +106,7 @@ export const api = {
       '/api/catalog'
     ),
   syncStatus: (since: number) =>
-    apiRequest<CatalogStatus & { changed: boolean }>(`/api/sync/status?since=${since}`),
+    apiRequest<CatalogStatus & { changed: boolean; dragTrayCount?: number }>(`/api/sync/status?since=${since}`),
   postOp: (type: CatalogOpType, payload: Record<string, unknown>) =>
     apiRequest<{ ok: boolean; status: CatalogStatus; catalog: CatalogState }>('/api/ops', {
       method: 'POST',

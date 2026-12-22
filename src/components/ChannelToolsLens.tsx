@@ -234,9 +234,9 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
         <div className="lens-section">
           <span className="lens-label">Bulk Tag IO (.TSV Round-Trip)</span>
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
-            Export Channel tags to tab-separated <code className="mono">.tsv</code> (Columns A–C:
-            Id, Filepath, Name; multi-values separated by <code className="mono">|</code>), edit in
-            Excel, and re-import with diff preview.
+            Edit this channel&rsquo;s tags in Excel and re-import. Exports a spreadsheet (
+            <code className="mono">.tsv</code>) with Columns A–C as Id, Filepath, and Name; separate
+            multiple tag values with <code className="mono">|</code>.
           </p>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -306,8 +306,8 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
         <div className="lens-section">
           <span className="lens-label">Tag Import (Filename-Based Migration)</span>
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
-            Copy tags from an older library Channel (e.g. Revit 2024 → 2025) or CSV/TSV matching by
-            filename.
+            Copy tags from another channel or spreadsheet by matching filenames (useful when
+            upgrading e.g. Revit 2024 → 2025).
           </p>
 
           <div className="form-field">
@@ -414,6 +414,10 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
       {tab === 'key-cards' && (
         <div className="lens-section">
           <span className="lens-label">Key Card Editor</span>
+          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
+            Visual category tiles at the top of a Channel so teammates can click through
+            folders/disciplines like a visual menu.
+          </p>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               className={`btn btn-sm ${kc.enabled ? 'btn-primary' : ''}`}

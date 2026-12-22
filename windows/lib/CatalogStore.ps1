@@ -610,12 +610,21 @@ function New-CatalogStoreContext {
     }
 
     if (-not $cfg['sharedCatalogPath']) {
-        $seedFile = [System.IO.Path]::Combine($AppRoot, 'uclassets.config.json')
-        if ([System.IO.File]::Exists($seedFile)) {
-            try {
-                $seed = ConvertFrom-SafeJson (Read-Utf8Text $seedFile)
-                if ($seed['sharedCatalogPath']) { $cfg['sharedCatalogPath'] = [string]$seed['sharedCatalogPath'] }
-            } catch {}
+        $seedCandidates = @(
+            [System.IO.Path]::Combine($AppRoot, 'uclassets.config.json'),
+            [System.IO.Path]::Combine($AppRoot, 'app', 'uclassets.config.json'),
+            [System.IO.Path]::Combine($AppRoot, 'windows', 'uclassets.config.json')
+        )
+        foreach ($seedFile in $seedCandidates) {
+            if ([System.IO.File]::Exists($seedFile)) {
+                try {
+                    $seed = ConvertFrom-SafeJson (Read-Utf8Text $seedFile)
+                    if ($seed['sharedCatalogPath']) {
+                        $cfg['sharedCatalogPath'] = [string]$seed['sharedCatalogPath']
+                        break
+                    }
+                } catch {}
+            }
         }
     }
 

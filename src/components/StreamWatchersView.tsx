@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FolderOpen, FolderSync, Loader2, Play, Plus, Trash2, X } from 'lucide-react';
+import { FolderOpen, FolderSync, Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { api } from '../api/client';
 import { getSortedChannels, useAppStore } from '../store/useAppStore';
@@ -13,6 +13,9 @@ export const StreamWatchersView: React.FC = () => {
   const addToast = useAppStore((s) => s.addToast);
 
   const [editing, setEditing] = useState<Partial<StreamRule> | null>(null);
+  const [includeText, setIncludeText] = useState('');
+  const [excludeText, setExcludeText] = useState('');
+  const [depthMapText, setDepthMapText] = useState('Discipline, Category');
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [syncAfterSave, setSyncAfterSave] = useState(true);
 
@@ -21,17 +24,28 @@ export const StreamWatchersView: React.FC = () => {
 
   const openNew = () => {
     setSyncAfterSave(true);
+    setIncludeText('');
+    setExcludeText('');
+    setDepthMapText('Discipline, Category');
     setEditing({
       name: '',
       channelId: channels[0]?.id || '',
       rootPath: '',
-      includeGlobs: ['*.rvt', '*.rfa', '*.dwg', '*.pdf'],
+      includeGlobs: [],
       excludeGlobs: [],
       folderTagMode: 'folder_key',
       depthKeyMap: ['Discipline', 'Category'],
       staticTags: {},
       enabled: true,
     });
+  };
+
+  const openEdit = (rule: StreamRule) => {
+    setSyncAfterSave(false);
+    setIncludeText((rule.includeGlobs ?? []).join(', '));
+    setExcludeText((rule.excludeGlobs ?? []).join(', '));
+    setDepthMapText((rule.depthKeyMap ?? []).join(', '));
+    setEditing({ ...rule });
   };
 
   const handleBrowse = async () => {
@@ -49,7 +63,7 @@ export const StreamWatchersView: React.FC = () => {
       const res = await api.syncStreamRule(ruleId);
       await refreshCatalog();
       addToast(
-        `Stream synced: +${res.summary.added} added, ${res.summary.updated} updated, ${res.summary.broken} marked broken`,
+        `Stream synced: +${res.summary.added} added, ${res.summary.updated} updated, ${res.summary.broken} marked missing`,
         'success'
       );
     } catch (err) {
@@ -58,6 +72,12 @@ export const StreamWatchersView: React.FC = () => {
       setSyncingId(null);
     }
   };
+
+  const splitCsv = (val: string): string[] =>
+    val
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,10 +88,10 @@ export const StreamWatchersView: React.FC = () => {
       name: editing.name.trim(),
       channelId: editing.channelId,
       rootPath: editing.rootPath.trim(),
-      includeGlobs: editing.includeGlobs ?? [],
-      excludeGlobs: editing.excludeGlobs ?? [],
+      includeGlobs: splitCsv(includeText),
+      excludeGlobs: splitCsv(excludeText),
       folderTagMode: editing.folderTagMode ?? 'folder_key',
-      depthKeyMap: editing.depthKeyMap ?? [],
+      depthKeyMap: editing.folderTagMode === 'depth_map' ? splitCsv(depthMapText) : [],
       staticTags: editing.staticTags ?? {},
       enabled: editing.enabled !== false,
       lastSyncedAt: editing.lastSyncedAt ?? null,
@@ -92,18 +112,26 @@ export const StreamWatchersView: React.FC = () => {
         <div>
           <h1 className="page-title">Stream Folder Watchers</h1>
           <p className="page-subtitle">
-            Monitor local or network folders for new, modified, or deleted assets (deletes mark{' '}
-            <code className="mono">broken_path</code> rather than erasing metadata).
+            Monitor local or network folders for new, modified, or deleted assets. Deleted or moved
+            files are flagged as <strong>Missing / Broken Path</strong> instead of losing their tags
+            and notes.
           </p>
         </div>
 
-        <button
-          className="btn btn-primary"
-          disabled={Boolean(status?.readOnly) || channels.length === 0}
-          onClick={openNew}
-        >
-          <Plus size={14} /> New Stream Rule
-        </button>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+          <button
+            className="btn btn-primary"
+            disabled={Boolean(status?.readOnly) || channels.length === 0}
+            onClick={openNew}
+          >
+            <Plus size={14} /> New Stream Rule
+          </button>
+          {channels.length === 0 && (
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Create a Channel on Home first before adding a folder watcher.
+            </span>
+          )}
+        </div>
       </div>
 
       {rules.length === 0 ? (
@@ -139,7 +167,12 @@ export const StreamWatchersView: React.FC = () => {
                   <td>{catalog.channels[rule.channelId]?.title ?? rule.channelId}</td>
                   <td className="mono">{rule.rootPath}</td>
                   <td className="mono" style={{ fontSize: 11 }}>
-                    {rule.includeGlobs.join(', ') || '*'}
+                    <div>Include: {rule.includeGlobs.join(', ') || 'All files'}</div>
+                    {rule.excludeGlobs && rule.excludeGlobs.length > 0 && (
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        Exclude: {rule.excludeGlobs.join(', ')}
+                      </div>
+                    )}
                   </td>
                   <td style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                     {rule.lastSyncedAt ? (
@@ -147,7 +180,7 @@ export const StreamWatchersView: React.FC = () => {
                         {new Date(rule.lastSyncedAt).toLocaleString()}
                         {rule.lastResult && (
                           <div>
-                            +{rule.lastResult.added} / {rule.lastResult.broken} broken
+                            +{rule.lastResult.added} / {rule.lastResult.broken} missing
                           </div>
                         )}
                       </>
@@ -168,6 +201,15 @@ export const StreamWatchersView: React.FC = () => {
                     <button
                       className="btn btn-sm"
                       disabled={Boolean(status?.readOnly)}
+                      onClick={() => openEdit(rule)}
+                      style={{ marginRight: 6 }}
+                      title="Edit this Stream Watcher rule"
+                    >
+                      <Pencil size={12} /> Edit
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      disabled={Boolean(status?.readOnly)}
                       onClick={() =>
                         void dispatchOp('STREAM_RULE_UPSERT', {
                           rule: { ...rule, enabled: !rule.enabled },
@@ -181,6 +223,7 @@ export const StreamWatchersView: React.FC = () => {
                       className="btn btn-sm btn-danger"
                       disabled={Boolean(status?.readOnly)}
                       onClick={() => void dispatchOp('STREAM_RULE_DELETE', { ruleId: rule.id })}
+                      title="Delete this Stream Watcher rule"
                     >
                       <Trash2 size={12} />
                     </button>
@@ -245,23 +288,22 @@ export const StreamWatchersView: React.FC = () => {
               </div>
 
               <div className="form-field">
-                <label>Include Globs (comma-separated)</label>
+                <label>File Types to Include (optional, comma-separated)</label>
                 <input
                   className="input mono"
-                  value={(editing.includeGlobs ?? []).join(', ')}
-                  onChange={(e) =>
-                    setEditing((p) =>
-                      p
-                        ? {
-                            ...p,
-                            includeGlobs: e.target.value
-                              .split(',')
-                              .map((x) => x.trim())
-                              .filter(Boolean),
-                          }
-                        : p
-                    )
-                  }
+                  value={includeText}
+                  onChange={(e) => setIncludeText(e.target.value)}
+                  placeholder="Leave blank for all files, or e.g. *.rvt, *.rfa, *.dwg, *.pdf"
+                />
+              </div>
+
+              <div className="form-field">
+                <label>Exclude Patterns (optional, comma-separated)</label>
+                <input
+                  className="input mono"
+                  value={excludeText}
+                  onChange={(e) => setExcludeText(e.target.value)}
+                  placeholder="e.g. *backup*, *.tmp, Archive/**"
                 />
               </div>
 
@@ -281,6 +323,18 @@ export const StreamWatchersView: React.FC = () => {
                   <option value="none">None</option>
                 </select>
               </div>
+
+              {editing.folderTagMode === 'depth_map' && (
+                <div className="form-field">
+                  <label>Depth Key Mapping (comma-separated, outer → inner)</label>
+                  <input
+                    className="input"
+                    value={depthMapText}
+                    onChange={(e) => setDepthMapText(e.target.value)}
+                    placeholder="Discipline, Category, Subcategory"
+                  />
+                </div>
+              )}
 
               {!editing.id && (
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

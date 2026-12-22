@@ -67,12 +67,17 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           onClose();
           if (menu.item.itemType === 'url') {
             window.open(menu.item.filePath, '_blank', 'noopener');
+          } else if (menu.item.metadata?.targetUrl) {
+            window.open(menu.item.metadata.targetUrl, '_blank', 'noopener');
           } else {
             await api.openFile(menu.item.filePath);
           }
         }}
       >
-        <ExternalLink size={14} /> Open in Default App
+        <ExternalLink size={14} />{' '}
+        {menu.item.fileExtension.toLowerCase() === 'rfa'
+          ? 'Open in Default App (Family Editor)'
+          : 'Open in Default App'}
       </button>
 
       {menu.item.itemType === 'file' && (

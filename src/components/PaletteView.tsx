@@ -172,7 +172,17 @@ export const PaletteView: React.FC<{
                   item={item}
                   channelTitle={sourceChannel?.title}
                   selected={selectedItemIds.includes(item.id)}
-                  onSelect={(e) => selectItem(item.id, e.ctrlKey || e.metaKey)}
+                  onSelect={(e) =>
+                    selectItem(item.id, e.ctrlKey || e.metaKey, e.shiftKey ? items : undefined)
+                  }
+                  onDoubleClick={() => {
+                    selectItem(item.id);
+                    if (item.itemType === 'url' && !item.thumbnailId) {
+                      window.open(item.filePath, '_blank', 'noopener');
+                    } else {
+                      useAppStore.getState().openLightbox(item.id);
+                    }
+                  }}
                 />
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, padding: '0 2px' }}>
                   <button

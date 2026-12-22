@@ -164,7 +164,7 @@ export const BrokenPathsView: React.FC = () => {
               checked={onlyBroken}
               onChange={(e) => setOnlyBroken(e.target.checked)}
             />
-            Match only items flagged as <code className="mono">broken_path</code>
+            Match only items flagged as <strong>Missing / Broken</strong>
           </label>
           <button type="submit" className="btn" disabled={Boolean(status?.readOnly)}>
             Preview Replacements

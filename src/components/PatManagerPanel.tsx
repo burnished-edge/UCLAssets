@@ -305,6 +305,11 @@ export const PatManagerPanel: React.FC<PatManagerPanelProps> = ({ item }) => {
       )}
 
       {/* Inline Metadata Editor (Primary Pattern) */}
+      {parsed.patterns.length > 1 && !status?.readOnly && (
+        <div style={{ fontSize: 11, color: 'var(--text-muted)', fontStyle: 'italic' }}>
+          Split this multi-pattern file to edit individual pattern metadata inline.
+        </div>
+      )}
       {parsed.patterns.length === 1 && !status?.readOnly && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <input

@@ -12,6 +12,7 @@ export const SetupCatalogModal: React.FC = () => {
   const connectCatalog = useAppStore((s) => s.connectCatalog);
   const addToast = useAppStore((s) => s.addToast);
 
+  const [mode, setMode] = useState<'join' | 'create'>('join');
   const [pathInput, setPathInput] = useState(config?.sharedCatalogPath ?? '');
   const [catalogName, setCatalogName] = useState('UCLAssets Shared Catalog');
   const [testing, setTesting] = useState(false);
@@ -29,6 +30,7 @@ export const SetupCatalogModal: React.FC = () => {
     if (showSetupModal) {
       setPathInput(config?.sharedCatalogPath ?? '');
       setTestResult(null);
+      setMode('join');
     }
   }, [showSetupModal, config?.sharedCatalogPath]);
 
@@ -55,6 +57,7 @@ export const SetupCatalogModal: React.FC = () => {
       const res = await api.testCatalogPath(pathInput.trim());
       setTestResult(res);
       if (res.catalogName) setCatalogName(res.catalogName);
+      if (res.initialized) setMode('join');
     } catch (err) {
       addToast(String(err), 'error');
     } finally {
@@ -66,13 +69,20 @@ export const SetupCatalogModal: React.FC = () => {
     if (!pathInput.trim()) return;
     setConnecting(true);
     try {
-      await connectCatalog(pathInput.trim(), true, catalogName.trim() || 'UCLAssets Shared Catalog');
+      const createIfMissing = mode === 'create';
+      await connectCatalog(
+        pathInput.trim(),
+        createIfMissing,
+        catalogName.trim() || 'UCLAssets Shared Catalog'
+      );
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setConnecting(false);
     }
   };
+
+  const showCatalogNameField = mode === 'create' && !testResult?.initialized;
 
   return (
     <div className="modal-backdrop">
@@ -90,19 +100,55 @@ export const SetupCatalogModal: React.FC = () => {
         </div>
 
         <div className="modal-body">
+          <div className="tabs-row" role="tablist" aria-label="Catalog setup mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'join'}
+              className={`tab-pill ${mode === 'join' ? 'active' : ''}`}
+              onClick={() => setMode('join')}
+            >
+              Join Existing Team Catalog
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'create'}
+              className={`tab-pill ${mode === 'create' ? 'active' : ''}`}
+              onClick={() => setMode('create')}
+            >
+              Create New Catalog
+            </button>
+          </div>
+
           <div className="info-callout" style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
             <Info size={15} color="var(--accent-primary)" style={{ marginTop: 2, flexShrink: 0 }} />
             <div>
-              <strong>What goes here:</strong> This folder stores UCLAssets&rsquo;s lightweight shared
-              catalog database &amp; cached thumbnails (recommended: a dedicated folder such as{' '}
-              <code className="mono">\\Server\BIM-Library\.uclassets</code>). Connecting here does{' '}
-              <strong>not</strong> auto-scan Revit files — next, create a Channel and click{' '}
-              <strong>Index Folder</strong> to scan your asset folders and subfolders in place.
+              {mode === 'join' ? (
+                <>
+                  <strong>Joining your team:</strong> Paste the shared catalog folder path provided
+                  by your BIM manager (for example,{' '}
+                  <code className="mono">\\Server\BIM-Library\.uclassets</code>). This only
+                  connects to UCLAssets&rsquo;s lightweight index — it never moves or modifies your
+                  Revit files.
+                </>
+              ) : (
+                <>
+                  <strong>Creating a new catalog:</strong> Choose a dedicated shared folder (e.g.{' '}
+                  <code className="mono">\\Server\BIM-Library\.uclassets</code>) or a local folder
+                  for solo testing (e.g.{' '}
+                  <code className="mono">C:\Users\YourName\UCLAssets-Catalog</code>). After
+                  connecting, create a Channel and click <strong>Index Folder</strong> to scan your
+                  libraries.
+                </>
+              )}
             </div>
           </div>
 
           <div className="form-field">
-            <label htmlFor="catalog-path-input">Shared Catalog Folder Path</label>
+            <label htmlFor="catalog-path-input">
+              {mode === 'join' ? 'Existing Catalog Folder Path' : 'New Catalog Folder Path'}
+            </label>
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 id="catalog-path-input"
@@ -112,7 +158,11 @@ export const SetupCatalogModal: React.FC = () => {
                   setPathInput(e.target.value);
                   setTestResult(null);
                 }}
-                placeholder="\\Server\Share\.uclassets or C:\BIM\.uclassets"
+                placeholder={
+                  mode === 'join'
+                    ? '\\\\Server\\Share\\.uclassets'
+                    : '\\\\Server\\Share\\.uclassets or C:\\Users\\You\\UCLAssets-Catalog'
+                }
               />
               <button
                 type="button"
@@ -129,16 +179,18 @@ export const SetupCatalogModal: React.FC = () => {
             </div>
           </div>
 
-          <div className="form-field">
-            <label htmlFor="catalog-name-input">Catalog Name (used when creating a new catalog)</label>
-            <input
-              id="catalog-name-input"
-              className="input"
-              value={catalogName}
-              onChange={(e) => setCatalogName(e.target.value)}
-              placeholder="UCLA Architecture & BIM Library"
-            />
-          </div>
+          {showCatalogNameField && (
+            <div className="form-field">
+              <label htmlFor="catalog-name-input">Catalog Name</label>
+              <input
+                id="catalog-name-input"
+                className="input"
+                value={catalogName}
+                onChange={(e) => setCatalogName(e.target.value)}
+                placeholder="UCLA Architecture & BIM Library"
+              />
+            </div>
+          )}
 
           {config?.recentCatalogs && config.recentCatalogs.length > 0 && (
             <div className="form-field">
@@ -166,11 +218,14 @@ export const SetupCatalogModal: React.FC = () => {
               className="panel-card"
               style={{
                 padding: '10px 12px',
-                borderColor: testResult.valid ? 'var(--accent-success)' : 'var(--accent-danger)',
+                borderColor:
+                  testResult.valid && (mode === 'create' || testResult.initialized)
+                    ? 'var(--accent-success)'
+                    : 'var(--accent-danger)',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                {testResult.valid ? (
+                {testResult.valid && (mode === 'create' || testResult.initialized) ? (
                   <CheckCircle2 size={15} color="var(--accent-success)" />
                 ) : (
                   <ShieldAlert size={15} color="var(--accent-danger)" />
@@ -179,9 +234,13 @@ export const SetupCatalogModal: React.FC = () => {
                   {testResult.initialized
                     ? `Existing catalog found${testResult.catalogName ? `: ${testResult.catalogName}` : ''}`
                     : testResult.exists
-                      ? 'Folder exists — will initialize new UCLAssets catalog here'
+                      ? mode === 'join'
+                        ? 'Folder exists, but no UCLAssets catalog was found here (switch to Create New Catalog to initialize it)'
+                        : 'Folder exists — will initialize new UCLAssets catalog here'
                       : testResult.valid
-                        ? 'Folder will be created and initialized'
+                        ? mode === 'join'
+                          ? 'Folder does not exist (switch to Create New Catalog to create it)'
+                          : 'Folder will be created and initialized'
                         : testResult.error || 'Path is not reachable'}
                 </span>
               </div>
@@ -214,7 +273,11 @@ export const SetupCatalogModal: React.FC = () => {
             disabled={!pathInput.trim() || connecting}
           >
             {connecting && <Loader2 size={13} className="spin" />}
-            {connecting ? 'Connecting...' : 'Connect & Open Catalog'}
+            {connecting
+              ? 'Connecting...'
+              : mode === 'join'
+                ? 'Connect to Catalog'
+                : 'Create & Open Catalog'}
           </button>
         </div>
       </div>

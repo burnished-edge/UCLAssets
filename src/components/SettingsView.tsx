@@ -81,6 +81,10 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleImportBackup = (file: File) => {
+    const confirmed = window.confirm(
+      `Restore from "${file.name}"?\n\nThis will overwrite the entire shared catalog (Channels, Tags, Palettes, and Stream Rules) for all teammates.`
+    );
+    if (!confirmed) return;
     const reader = new FileReader();
     reader.onload = async () => {
       try {
@@ -101,7 +105,7 @@ export const SettingsView: React.FC = () => {
         <div>
           <h1 className="page-title">Settings &amp; Shared Network Storage</h1>
           <p className="page-subtitle">
-            Configure the shared catalog folder, compact sync deltas, or export portable backups.
+            Configure the shared catalog folder, optimize sync files, or export portable backups.
           </p>
         </div>
       </div>
@@ -143,8 +147,13 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
+        <p style={{ margin: '10px 0 0', fontSize: 11.5, color: 'var(--text-secondary)' }}>
+          Pending team edits waiting to be merged into the main snapshot — UCLAssets compacts
+          automatically, or click below to optimize startup speed now.
+        </p>
+
         {!status?.readOnly && (
-          <div style={{ marginTop: 14, display: 'flex', gap: 8 }}>
+          <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
             <button className="btn" onClick={() => void handleCompact()} disabled={compacting}>
               <Layers size={14} /> {compacting ? 'Compacting...' : 'Compact Delta Log Now'}
             </button>
@@ -160,8 +169,8 @@ export const SettingsView: React.FC = () => {
           plus your Personal Palettes to a portable <code className="mono">.json</code> snapshot.
           Pre-seed a default network catalog for all teammates by copying{' '}
           <code className="mono">uclassets.config.example.json</code> to{' '}
-          <code className="mono">uclassets.config.json</code> next to{' '}
-          <code className="mono">Start-UCLAssets.ps1</code>.
+          <code className="mono">uclassets.config.json</code> in the root UCLAssets folder (next to{' '}
+          <code className="mono">UCLAssets.vbs</code>).
         </p>
         <div style={{ display: 'flex', gap: 8 }}>
           <button className="btn" onClick={() => void handleExportBackup()}>
@@ -177,6 +186,7 @@ export const SettingsView: React.FC = () => {
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) handleImportBackup(f);
+                  e.target.value = '';
                 }}
               />
             </label>
@@ -193,16 +203,16 @@ export const SettingsView: React.FC = () => {
       <div className="panel-card">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
           <Sparkles size={16} color="var(--accent-gold)" />
-          <strong>Harvest-Grade Revit Thumbnails (Zero Add-In)</strong>
+          <strong>High-Resolution Revit Thumbnails (Optional Dynamo Script)</strong>
         </div>
         <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, margin: 0 }}>
-          Drafting View <code className="mono">.rvt</code> files exported via API often lack an
-          embedded <code className="mono">RevitPreview4.0</code> stream. UCLAssets automatically matches
-          sidecar <code className="mono">.jpg</code>/<code className="mono">.png</code>/<code className="mono">.pdf</code>{' '}
-          files sitting alongside your <code className="mono">.rvt</code>/<code className="mono">.rfa</code>{' '}
-          files. To batch-generate crisp 1024px JPEG thumbnails without installing a Revit add-in,
-          run the bundled script in <code className="mono">tools/revit-dynamo/Export-UCLAssetsThumbnails.py</code>{' '}
-          inside Revit&rsquo;s built-in Dynamo.
+          Some Revit detail <code className="mono">.rvt</code> files do not contain an embedded
+          preview image. UCLAssets automatically matches any <code className="mono">.jpg</code>,{' '}
+          <code className="mono">.png</code>, or <code className="mono">.pdf</code> with the same
+          filename sitting next to your Revit file. To batch-export sharp 1024px previews without
+          installing any Revit add-in, run the bundled script in{' '}
+          <code className="mono">tools/revit-dynamo/Export-UCLAssetsThumbnails.py</code> inside
+          Revit&rsquo;s built-in Dynamo.
         </p>
       </div>
 

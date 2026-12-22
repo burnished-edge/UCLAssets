@@ -130,17 +130,24 @@ export class CatalogStore extends EventEmitter {
       }
     }
 
-    // Fallback to <appRoot>/uclassets.config.json if user hasn't configured one yet
+    // Fallback to <appRoot>/uclassets.config.json (plus legacy windows/ or app/ subdirs) if user hasn't configured one yet
     if (!loaded.sharedCatalogPath) {
-      const seedFile = path.join(this.appRoot, 'uclassets.config.json');
-      if (fs.existsSync(seedFile)) {
-        try {
-          const seed = JSON.parse(fs.readFileSync(seedFile, 'utf8')) as { sharedCatalogPath?: string };
-          if (seed.sharedCatalogPath && typeof seed.sharedCatalogPath === 'string') {
-            loaded.sharedCatalogPath = seed.sharedCatalogPath;
+      const seedCandidates = [
+        path.join(this.appRoot, 'uclassets.config.json'),
+        path.join(this.appRoot, 'windows', 'uclassets.config.json'),
+        path.join(this.appRoot, 'app', 'uclassets.config.json'),
+      ];
+      for (const seedFile of seedCandidates) {
+        if (fs.existsSync(seedFile)) {
+          try {
+            const seed = JSON.parse(fs.readFileSync(seedFile, 'utf8')) as { sharedCatalogPath?: string };
+            if (seed.sharedCatalogPath && typeof seed.sharedCatalogPath === 'string') {
+              loaded.sharedCatalogPath = seed.sharedCatalogPath;
+              break;
+            }
+          } catch {
+            // ignore malformed seed file
           }
-        } catch {
-          // ignore malformed seed file
         }
       }
     }

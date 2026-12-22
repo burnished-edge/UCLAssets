@@ -48,6 +48,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const setGridZoom = useAppStore((s) => s.setGridZoom);
   const selectedItemIds = useAppStore((s) => s.selectedItemIds);
   const selectItem = useAppStore((s) => s.selectItem);
+  const openLightbox = useAppStore((s) => s.openLightbox);
   const setSelectedItemIds = useAppStore((s) => s.setSelectedItemIds);
   const rightLens = useAppStore((s) => s.rightLens);
   const setRightLens = useAppStore((s) => s.setRightLens);
@@ -60,6 +61,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const setPendingIndexFolder = useAppStore((s) => s.setPendingIndexFolder);
 
   const [openFacetKey, setOpenFacetKey] = useState<string | null>(null);
+  const [showAllFacets, setShowAllFacets] = useState(false);
   const [showIndexModal, setShowIndexModal] = useState(false);
   const [autoIndexConfig, setAutoIndexConfig] = useState<{ initialPath: string; autoStart: boolean } | null>(null);
   const [showUrlModal, setShowUrlModal] = useState(false);
@@ -224,7 +226,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
       <div className="facets-bar">
         <SlidersHorizontal size={14} color="var(--text-muted)" />
 
-        {facets.slice(0, 8).map((facet) => {
+        {(showAllFacets ? facets : facets.slice(0, 8)).map((facet) => {
           const activeVals = tagFilters[facet.key] ?? [];
           const mode = tagMatchMode[facet.key] ?? 'OR';
           return (
@@ -304,6 +306,77 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
           );
         })}
 
+        {facets.length > 8 && (
+          <div className="facet-dropdown-wrap" onClick={(e) => e.stopPropagation()}>
+            <button
+              className="btn btn-sm"
+              onClick={() =>
+                showAllFacets
+                  ? setShowAllFacets(false)
+                  : setOpenFacetKey(openFacetKey === '__more__' ? null : '__more__')
+              }
+              title="Show additional tag filter keys (customize order & visibility in Channel Tools -> Filters)"
+            >
+              {showAllFacets ? 'Fewer Keys' : `+${facets.length - 8} More`}
+              {!showAllFacets && <ChevronDown size={12} />}
+            </button>
+            {!showAllFacets && openFacetKey === '__more__' && (
+              <div className="facet-menu" style={{ minWidth: 220 }}>
+                <div
+                  style={{
+                    padding: '4px 6px 6px',
+                    fontSize: 10.5,
+                    color: 'var(--text-muted)',
+                    borderBottom: '1px solid var(--border-subtle)',
+                    marginBottom: 4,
+                  }}
+                >
+                  Customize order &amp; visibility in Channel Tools → Filters
+                </div>
+                {facets.slice(8).map((f) => {
+                  const activeCount = (tagFilters[f.key] ?? []).length;
+                  return (
+                    <button
+                      key={f.key}
+                      type="button"
+                      className="facet-option"
+                      onClick={() => {
+                        setShowAllFacets(true);
+                        setOpenFacetKey(f.key);
+                      }}
+                    >
+                      <span>
+                        {f.key}
+                        {activeCount > 0 ? ` (${activeCount})` : ''}
+                      </span>
+                      <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+                        {f.values.length}
+                      </span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="facet-option"
+                  style={{
+                    marginTop: 4,
+                    borderTop: '1px solid var(--border-subtle)',
+                    paddingTop: 6,
+                    color: 'var(--accent-primary)',
+                    fontWeight: 600,
+                  }}
+                  onClick={() => {
+                    setShowAllFacets(true);
+                    setOpenFacetKey(null);
+                  }}
+                >
+                  Show all {facets.length} filter keys
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           className={`btn btn-sm ${onlyFlagged ? 'btn-primary' : ''}`}
           onClick={() => setQuickFilter('flagged', !onlyFlagged)}
@@ -323,9 +396,9 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
         <button
           className={`btn btn-sm ${onlyNeedsThumb ? 'btn-primary' : ''}`}
           onClick={() => setQuickFilter('needsThumb', !onlyNeedsThumb)}
-          title="Show items missing a rasterized JPEG thumbnail"
+          title="Show items missing a preview thumbnail"
         >
-          Needs Thumb
+          Missing Preview
         </button>
 
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -512,7 +585,17 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
               channelTitle={isCrossChannelSearch ? catalog.channels[item.channelId]?.title : undefined}
               compactList
               selected={selectedItemIds.includes(item.id)}
-              onSelect={(e) => selectItem(item.id, e.ctrlKey || e.metaKey)}
+              onSelect={(e) =>
+                selectItem(item.id, e.ctrlKey || e.metaKey, e.shiftKey ? filteredItems : undefined)
+              }
+              onDoubleClick={() => {
+                selectItem(item.id);
+                if (item.itemType === 'url' && !item.thumbnailId) {
+                  window.open(item.filePath, '_blank', 'noopener');
+                } else {
+                  openLightbox(item.id);
+                }
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setContextMenu({ x: e.clientX, y: e.clientY, item });
@@ -528,7 +611,17 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
               item={item}
               channelTitle={isCrossChannelSearch ? catalog.channels[item.channelId]?.title : undefined}
               selected={selectedItemIds.includes(item.id)}
-              onSelect={(e) => selectItem(item.id, e.ctrlKey || e.metaKey)}
+              onSelect={(e) =>
+                selectItem(item.id, e.ctrlKey || e.metaKey, e.shiftKey ? filteredItems : undefined)
+              }
+              onDoubleClick={() => {
+                selectItem(item.id);
+                if (item.itemType === 'url' && !item.thumbnailId) {
+                  window.open(item.filePath, '_blank', 'noopener');
+                } else {
+                  openLightbox(item.id);
+                }
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setContextMenu({ x: e.clientX, y: e.clientY, item });
