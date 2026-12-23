@@ -1,7 +1,7 @@
 {
   "Uuid": "a9d0b1e2-6c44-4d9f-b85a-202612140001",
   "IsCustomNode": false,
-  "Description": "UCLAssets Batch Revit Thumbnail Exporter — exports 1024px sidecar JPEGs for .rvt Drafting Views and .rfa Families without modifying source files or installing add-ins.",
+  "Description": "UCLAssets Batch Revit Thumbnail and Metadata Exporter - exports 1024px sidecar JPEGs and .uclassets.json metadata for .rvt Drafting Views and .rfa Families without modifying source files.",
   "Name": "UCLAssets_BatchThumbnails",
   "ElementResolver": {
     "ResolutionMap": {}
@@ -10,35 +10,14 @@
   "Outputs": [],
   "Nodes": [
     {
-      "ConcreteType": "CoreNodeModels.Input.Directory, CoreNodeModels",
-      "HintPath": "",
-      "InputValue": "C:\\Path\\To\\RevitLibrary",
-      "NodeType": "ExtensionNode",
-      "Id": "11111111-1111-1111-1111-111111111111",
-      "Inputs": [],
-      "Outputs": [
-        {
-          "Id": "11111111-1111-1111-1111-111111111112",
-          "Name": "",
-          "Description": "Directory",
-          "UsingDefaultValue": false,
-          "Level": 2,
-          "UseLevels": false,
-          "KeepListStructure": false
-        }
-      ],
-      "Replication": "Disabled",
-      "Description": "Source folder containing .rvt or .rfa files"
-    },
-    {
       "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
       "NodeType": "StringInputNode",
       "InputValue": "",
-      "Id": "22222222-2222-2222-2222-222222222221",
+      "Id": "8fe2b21b64f150cee5c0aac2c2d4d2f2",
       "Inputs": [],
       "Outputs": [
         {
-          "Id": "22222222-2222-2222-2222-222222222222",
+          "Id": "9ac893ae503b3a0842c6ef3ea0d29aef",
           "Name": "",
           "Description": "String",
           "UsingDefaultValue": false,
@@ -48,20 +27,40 @@
         }
       ],
       "Replication": "Disabled",
-      "Description": "Optional Output Folder (leave blank to write sidecar .jpg alongside source file)"
+      "Description": "Creates a string."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "InputValue": "",
+      "Id": "6fb6ef19eaaa2cec6bb540f2706082e2",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "b4b30e6310c356faa80fa3776e7fb6cf",
+          "Name": "",
+          "Description": "String",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Creates a string."
     },
     {
       "ConcreteType": "CoreNodeModels.Input.DoubleInput, CoreNodeModels",
       "NodeType": "NumberInputNode",
-      "NumberType": "Integer",
+      "NumberType": "Double",
       "InputValue": 1024,
-      "Id": "33333333-3333-3333-3333-333333333331",
+      "Id": "f46c9dab3f6ec99b226077a543715fb2",
       "Inputs": [],
       "Outputs": [
         {
-          "Id": "33333333-3333-3333-3333-333333333332",
+          "Id": "1837760350cfe100d5696a634a0cd7aa",
           "Name": "",
-          "Description": "Int",
+          "Description": "Double",
           "UsingDefaultValue": false,
           "Level": 2,
           "UseLevels": false,
@@ -69,17 +68,17 @@
         }
       ],
       "Replication": "Disabled",
-      "Description": "Thumbnail Pixel Width"
+      "Description": "Creates a number"
     },
     {
       "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
       "NodeType": "BooleanInputNode",
       "InputValue": false,
-      "Id": "44444444-4444-4444-4444-444444444441",
+      "Id": "c988b4bb81f06c7dd858805f9524dbea",
       "Inputs": [],
       "Outputs": [
         {
-          "Id": "44444444-4444-4444-4444-444444444442",
+          "Id": "40b25522fe79fce7768edcadf3bc6ac2",
           "Name": "",
           "Description": "Boolean",
           "UsingDefaultValue": false,
@@ -89,17 +88,17 @@
         }
       ],
       "Replication": "Disabled",
-      "Description": "Run Batch Export"
+      "Description": "Selection between true and false."
     },
     {
       "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
       "NodeType": "BooleanInputNode",
       "InputValue": false,
-      "Id": "55555555-5555-5555-5555-555555555551",
+      "Id": "6fb35c0be8c2cabbbfe3e1c10070ddf0",
       "Inputs": [],
       "Outputs": [
         {
-          "Id": "55555555-5555-5555-5555-555555555552",
+          "Id": "6eacfeebea5b6e0da4e7150ea9e88488",
           "Name": "",
           "Description": "Boolean",
           "UsingDefaultValue": false,
@@ -109,54 +108,256 @@
         }
       ],
       "Replication": "Disabled",
-      "Description": "Overwrite Existing Sidecar JPEGs"
+      "Description": "Selection between true and false."
     },
     {
       "ConcreteType": "PythonNodeModels.PythonNode, PythonNodeModels",
-      "Code": "# Paste contents of Export-UCLAssetsThumbnails.py or run via Dynamo Python node\nOUT = 'Load Export-UCLAssetsThumbnails.py into this node'",
+      "Code": "\"\"\"\r\nUCLAssets — Harvest-Grade Revit Thumbnail Batch Exporter (Dynamo Python Node)\r\nCompatible with Autodesk Revit 2020 - 2026 (IronPython 2.7 & CPython3).\r\n\r\nWhat it does (NON-DESTRUCTIVE to your Revit files):\r\n  1. Recursively scans IN[0] (sourceFolder) for .rvt and .rfa files.\r\n  2. Opens each file in memory without saving over the source file.\r\n  3. For .rfa families: locates or creates a clean Front-Top-Right 3D View with\r\n     Shaded/Realistic visual style and hides Reference Planes / Levels / Dimensions.\r\n  4. For 2D Drafting Detail .rvt files (like exported details): picks the primary\r\n     Drafting View (or Sheet).\r\n  5. Exports a crisp raster JPEG (default 1024px wide) directly as `<filename>.jpg`\r\n     alongside the source file (or into IN[1] outputFolder if specified).\r\n     UCLAssets automatically detects these sidecar JPEGs on index/sync.\r\n\r\nDynamo Node Inputs:\r\n  IN[0] (string): Source folder path containing .rvt / .rfa files\r\n  IN[1] (string): Optional separate output folder (leave empty to save sidecar .jpg next to source file)\r\n  IN[2] (int):    Pixel size (default 1024)\r\n  IN[3] (bool):   Run toggle (set True to execute)\r\n  IN[4] (bool):   Overwrite existing .jpg sidecars (default False)\r\n\"\"\"\r\n\r\nimport json\r\nimport os\r\nimport clr\r\nimport System\r\nfrom System.Collections.Generic import List\r\n\r\nclr.AddReference('RevitAPI')\r\nclr.AddReference('RevitServices')\r\n\r\nfrom Autodesk.Revit.DB import (\r\n    BasicFileInfo,\r\n    BuiltInCategory,\r\n    CategoryType,\r\n    DetachFromCentralOption,\r\n    DisplayStyle,\r\n    ElementId,\r\n    ExportRange,\r\n    FamilyInstance,\r\n    FilledRegion,\r\n    FilteredElementCollector,\r\n    FitDirectionType,\r\n    ImageExportOptions,\r\n    ImageFileType,\r\n    ImageResolution,\r\n    IndependentTag,\r\n    Material,\r\n    ModelPathUtils,\r\n    OpenOptions,\r\n    TextNote,\r\n    Transaction,\r\n    View,\r\n    View3D,\r\n    ViewDrafting,\r\n    ViewFamily,\r\n    ViewFamilyType,\r\n    ViewOrientation3D,\r\n    ViewSheet,\r\n    ViewType,\r\n    WorksetConfiguration,\r\n    WorksetConfigurationOption,\r\n    XYZ,\r\n    ZoomFitType,\r\n)\r\nfrom RevitServices.Persistence import DocumentManager\r\n\r\nsource_folder = IN[0] if len(IN) > 0 and IN[0] else \"\"\r\noutput_folder = IN[1] if len(IN) > 1 and IN[1] else \"\"\r\npixel_size = int(IN[2]) if len(IN) > 2 and IN[2] else 1024\r\nrun_export = bool(IN[3]) if len(IN) > 3 else False\r\noverwrite = bool(IN[4]) if len(IN) > 4 else False\r\n\r\nMATERIAL_STOPLIST = set([\r\n    \"default\", \"by category\", \"generic\", \"material\", \"none\", \"varies\", \"tbd\"\r\n])\r\n\r\n\r\ndef safe_str(val):\r\n    try:\r\n        return str(val).strip() if val is not None else \"\"\r\n    except Exception:\r\n        return \"\"\r\n\r\n\r\ndef extract_sidecar_metadata(doc, view):\r\n    data = {\r\n        \"schemaVersion\": 1,\r\n        \"isFamily\": bool(doc.IsFamilyDocument),\r\n    }\r\n\r\n    if doc.IsFamilyDocument:\r\n        owner = doc.OwnerFamily\r\n        if owner is not None:\r\n            try:\r\n                if owner.FamilyCategory is not None:\r\n                    data[\"category\"] = safe_str(owner.FamilyCategory.Name)\r\n            except Exception:\r\n                pass\r\n            try:\r\n                data[\"hostType\"] = safe_str(owner.FamilyPlacementType)\r\n            except Exception:\r\n                pass\r\n\r\n        mats = []\r\n        seen_mats = set()\r\n        try:\r\n            for m in FilteredElementCollector(doc).OfClass(Material):\r\n                nm = safe_str(m.Name)\r\n                low = nm.lower()\r\n                if not nm or low in MATERIAL_STOPLIST or low.startswith(\"default \"):\r\n                    continue\r\n                if low not in seen_mats:\r\n                    seen_mats.add(low)\r\n                    mats.append(nm)\r\n        except Exception:\r\n            pass\r\n        data[\"materials\"] = sorted(mats)\r\n\r\n        nested = set()\r\n        try:\r\n            for fi in FilteredElementCollector(doc).OfClass(FamilyInstance):\r\n                try:\r\n                    sym = fi.Symbol\r\n                    if sym is not None and sym.Family is not None:\r\n                        fn = safe_str(sym.Family.Name)\r\n                        if fn:\r\n                            nested.add(fn)\r\n                except Exception:\r\n                    pass\r\n        except Exception:\r\n            pass\r\n        data[\"nestedFamilies\"] = sorted(nested)\r\n\r\n        subcats = []\r\n        try:\r\n            owner_cat = owner.FamilyCategory if owner is not None else None\r\n            if owner_cat is not None and owner_cat.SubCategories is not None:\r\n                for sc in owner_cat.SubCategories:\r\n                    scn = safe_str(sc.Name)\r\n                    if scn:\r\n                        subcats.append(scn)\r\n        except Exception:\r\n            pass\r\n        data[\"subcategories\"] = sorted(set(subcats))\r\n\r\n        type_names = []\r\n        try:\r\n            fm = doc.FamilyManager\r\n            if fm is not None and fm.Types is not None:\r\n                for ft in fm.Types:\r\n                    tn = safe_str(ft.Name)\r\n                    if tn:\r\n                        type_names.append(tn)\r\n        except Exception:\r\n            pass\r\n        data[\"types\"] = sorted(set(type_names))\r\n    else:\r\n        if view is not None:\r\n            data[\"viewName\"] = safe_str(view.Name)\r\n            try:\r\n                data[\"titleOnSheet\"] = safe_str(view.Title)\r\n            except Exception:\r\n                pass\r\n\r\n            text_notes = []\r\n            try:\r\n                for tn in FilteredElementCollector(doc, view.Id).OfClass(TextNote):\r\n                    txt = safe_str(tn.Text)\r\n                    if txt:\r\n                        text_notes.append(txt)\r\n            except Exception:\r\n                pass\r\n            data[\"textNotes\"] = text_notes\r\n\r\n            tag_texts = []\r\n            try:\r\n                for tg in FilteredElementCollector(doc, view.Id).OfClass(IndependentTag):\r\n                    txt = safe_str(tg.TagText)\r\n                    if txt:\r\n                        tag_texts.append(txt)\r\n            except Exception:\r\n                pass\r\n            data[\"tagTexts\"] = tag_texts\r\n\r\n            filled = set()\r\n            try:\r\n                for fr in FilteredElementCollector(doc, view.Id).OfClass(FilledRegion):\r\n                    try:\r\n                        fr_type = doc.GetElement(fr.GetTypeId())\r\n                        if fr_type is not None:\r\n                            nm = safe_str(fr_type.Name)\r\n                            if nm:\r\n                                filled.add(nm)\r\n                    except Exception:\r\n                        pass\r\n            except Exception:\r\n                pass\r\n            data[\"filledRegions\"] = sorted(filled)\r\n\r\n            detail_items = set()\r\n            try:\r\n                for fi in FilteredElementCollector(doc, view.Id).OfClass(FamilyInstance):\r\n                    try:\r\n                        sym = fi.Symbol\r\n                        if sym is not None:\r\n                            fam_name = safe_str(sym.FamilyName)\r\n                            typ_name = safe_str(sym.Name)\r\n                            label = \"{} : {}\".format(fam_name, typ_name) if fam_name and typ_name else (fam_name or typ_name)\r\n                            if label:\r\n                                detail_items.add(label)\r\n                    except Exception:\r\n                        pass\r\n            except Exception:\r\n                pass\r\n            data[\"detailItems\"] = sorted(detail_items)\r\n\r\n    return data\r\n\r\n\r\ndef pick_best_view(doc):\r\n    views = list(FilteredElementCollector(doc).OfClass(View))\r\n    non_templates = [v for v in views if not v.IsTemplate]\r\n\r\n    if doc.IsFamilyDocument:\r\n        # Prefer an existing 3D view, else create a clean Front-Top-Right 3D view in memory\r\n        v3d = next((v for v in non_templates if isinstance(v, View3D)), None)\r\n        if v3d is None:\r\n            vft = next(\r\n                (t for t in FilteredElementCollector(doc).OfClass(ViewFamilyType)\r\n                 if t.ViewFamily == ViewFamily.ThreeDimensional),\r\n                None,\r\n            )\r\n            if vft is not None:\r\n                t = Transaction(doc, \"UCLAssets Temp Preview View\")\r\n                t.Start()\r\n                try:\r\n                    v3d = View3D.CreateIsometric(doc, vft.Id)\r\n                    eye = XYZ(0, 0, 0)\r\n                    forward = XYZ(-1, -1, -1).Normalize()\r\n                    up = XYZ(-1, -1, 2).Normalize()\r\n                    v3d.SetOrientation(ViewOrientation3D(eye, up, forward))\r\n                    v3d.DisplayStyle = DisplayStyle.Shading\r\n                    # Hide reference planes & annotation clutter in family thumbnail\r\n                    for cat in doc.Settings.Categories:\r\n                        if cat.CategoryType == CategoryType.Annotation and v3d.CanCategoryBeHidden(cat.Id):\r\n                            v3d.SetCategoryHidden(cat.Id, True)\r\n                    t.Commit()\r\n                except Exception:\r\n                    t.RollBack()\r\n                    v3d = None\r\n        if v3d is not None:\r\n            return v3d\r\n\r\n    # For Drafting Detail .rvt exports (e.g. AVAIL Harvest / detail containers)\r\n    drafting = next((v for v in non_templates if isinstance(v, ViewDrafting)), None)\r\n    if drafting is not None:\r\n        return drafting\r\n\r\n    sheet = next((v for v in non_templates if isinstance(v, ViewSheet)), None)\r\n    if sheet is not None:\r\n        return sheet\r\n\r\n    v3d_proj = next((v for v in non_templates if isinstance(v, View3D)), None)\r\n    if v3d_proj is not None:\r\n        return v3d_proj\r\n\r\n    for v in non_templates:\r\n        if v.ViewType in (ViewType.FloorPlan, ViewType.Section, ViewType.Detail, ViewType.Elevation):\r\n            return v\r\n    return None\r\n\r\n\r\ndef _on_dialog_box_showing(sender, args):\r\n    try:\r\n        args.OverrideResult(1)\r\n    except Exception:\r\n        pass\r\n\r\n\r\ndef _norm_path(p):\r\n    try:\r\n        return os.path.normcase(os.path.abspath(p))\r\n    except Exception:\r\n        return \"\"\r\n\r\n\r\ndef _write_log(log_fp, msg):\r\n    if log_fp is None:\r\n        return\r\n    try:\r\n        log_fp.write(msg + \"\\n\")\r\n        log_fp.flush()\r\n    except Exception:\r\n        pass\r\n\r\n\r\ndef export_file_jpg_and_json(app, file_path, dest_jpg_path, dest_json_path, need_jpg=True, need_json=True):\r\n    low = file_path.lower()\r\n    if low.endswith('.rfa'):\r\n        doc = app.OpenDocumentFile(file_path)\r\n    else:\r\n        open_opts = OpenOptions()\r\n        open_opts.Audit = False\r\n        try:\r\n            bfi = BasicFileInfo.Extract(file_path)\r\n            if bfi is not None and bfi.IsWorkshared:\r\n                open_opts.DetachFromCentralOption = DetachFromCentralOption.DetachAndPreserveWorksets\r\n                wc = WorksetConfiguration(WorksetConfigurationOption.CloseAllWorksets)\r\n                open_opts.SetOpenWorksetsConfiguration(wc)\r\n        except Exception:\r\n            pass\r\n        mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(file_path)\r\n        doc = app.OpenDocumentFile(mp, open_opts)\r\n\r\n    try:\r\n        view = pick_best_view(doc)\r\n        if view is None:\r\n            return False, \"No exportable view found\"\r\n\r\n        json_ok = False\r\n        if need_json:\r\n            try:\r\n                meta_obj = extract_sidecar_metadata(doc, view)\r\n                with open(dest_json_path, 'w') as jf:\r\n                    jf.write(json.dumps(meta_obj, indent=2))\r\n                json_ok = True\r\n            except Exception:\r\n                pass\r\n\r\n        if not need_jpg:\r\n            if json_ok:\r\n                return True, dest_json_path\r\n            return False, \"Failed to write .uclassets.json\"\r\n\r\n        base_no_ext = os.path.splitext(dest_jpg_path)[0]\r\n        opts = ImageExportOptions()\r\n        opts.FilePath = base_no_ext\r\n        opts.ExportRange = ExportRange.SetOfViews\r\n        ids = List[ElementId]()\r\n        ids.Add(view.Id)\r\n        opts.SetViewsAndSheets(ids)\r\n        opts.HLRandWFViewsFileType = ImageFileType.JPEGLossless\r\n        opts.ShadowViewsFileType = ImageFileType.JPEGLossless\r\n        opts.ImageResolution = ImageResolution.DPI_150\r\n        opts.ZoomType = ZoomFitType.FitToPage\r\n        opts.FitDirection = FitDirectionType.Horizontal\r\n        opts.PixelSize = pixel_size\r\n\r\n        # Revit appends \" - View Type - View Name\" to SetOfViews exports; normalize filename afterwards\r\n        parent_dir = os.path.dirname(base_no_ext)\r\n        before = set(os.listdir(parent_dir))\r\n        doc.ExportImage(opts)\r\n        after = set(os.listdir(parent_dir))\r\n        created = [f for f in (after - before) if f.lower().endswith('.jpg') or f.lower().endswith('.jpeg')]\r\n\r\n        if created:\r\n            src_out = os.path.join(parent_dir, created[0])\r\n            if os.path.exists(dest_jpg_path):\r\n                os.remove(dest_jpg_path)\r\n            os.rename(src_out, dest_jpg_path)\r\n            return True, dest_jpg_path\r\n        return False, \"Revit did not emit a JPEG output\"\r\n    finally:\r\n        # Close WITHOUT saving and dispose so source files remain untouched and memory stays bounded\r\n        try:\r\n            doc.Close(False)\r\n        except Exception:\r\n            pass\r\n        try:\r\n            doc.Dispose()\r\n        except Exception:\r\n            pass\r\n\r\n\r\nif not run_export:\r\n    OUT = \"Set IN[3] (Run Export) to True and click Run to export Harvest-grade JPEG thumbnails and .uclassets.json sidecars.\"\r\nelif not source_folder or not os.path.isdir(source_folder):\r\n    OUT = \"Invalid Source Library Folder path in IN[0]: {}\".format(source_folder)\r\nelse:\r\n    uiapp = DocumentManager.Instance.CurrentUIApplication\r\n    app = uiapp.Application\r\n    active_doc_path = \"\"\r\n    try:\r\n        active_doc = DocumentManager.Instance.CurrentDBDocument\r\n        if active_doc is not None and active_doc.PathName:\r\n            active_doc_path = _norm_path(active_doc.PathName)\r\n    except Exception:\r\n        active_doc_path = \"\"\r\n\r\n    log_dir = output_folder if output_folder else source_folder\r\n    log_fp = None\r\n    log_path = os.path.join(log_dir, \"_uclassets_export_log.txt\")\r\n    try:\r\n        if not os.path.isdir(log_dir):\r\n            os.makedirs(log_dir)\r\n        log_fp = open(log_path, 'w')\r\n    except Exception:\r\n        log_fp = None\r\n\r\n    exported = []\r\n    skipped = []\r\n    errors = []\r\n    processed = 0\r\n\r\n    _write_log(log_fp, \"UCLAssets Batch Export Started\")\r\n    _write_log(log_fp, \"Source: {}\".format(source_folder))\r\n    _write_log(log_fp, \"Output: {}\".format(log_dir))\r\n\r\n    dialog_attached = False\r\n    try:\r\n        try:\r\n            uiapp.DialogBoxShowing += _on_dialog_box_showing\r\n            dialog_attached = True\r\n        except Exception:\r\n            dialog_attached = False\r\n\r\n        for root, _, files in os.walk(source_folder):\r\n            for fname in sorted(files):\r\n                low = fname.lower()\r\n                if not (low.endswith('.rvt') or low.endswith('.rfa')):\r\n                    continue\r\n                # Skip Revit numbered backup files like Name.0001.rvt\r\n                stem, _ = os.path.splitext(fname)\r\n                if len(stem) > 5 and stem[-5] == '.' and stem[-4:].isdigit():\r\n                    continue\r\n\r\n                full_src = os.path.join(root, fname)\r\n                if active_doc_path and _norm_path(full_src) == active_doc_path:\r\n                    skipped.append(\"{} (currently open in Revit)\".format(fname))\r\n                    _write_log(log_fp, \"SKIP (active doc): {}\".format(full_src))\r\n                    continue\r\n\r\n                dest_dir = output_folder if output_folder else root\r\n                if not os.path.isdir(dest_dir):\r\n                    os.makedirs(dest_dir)\r\n                dest_jpg = os.path.join(dest_dir, stem + \".jpg\")\r\n                dest_json = os.path.join(dest_dir, stem + \".uclassets.json\")\r\n\r\n                need_jpg = overwrite or (not os.path.exists(dest_jpg))\r\n                need_json = overwrite or (not os.path.exists(dest_json))\r\n                if not need_jpg and not need_json:\r\n                    skipped.append(fname)\r\n                    continue\r\n\r\n                processed += 1\r\n                _write_log(log_fp, \"START [{}]: {}\".format(processed, full_src))\r\n                try:\r\n                    ok, msg = export_file_jpg_and_json(\r\n                        app,\r\n                        full_src,\r\n                        dest_jpg,\r\n                        dest_json,\r\n                        need_jpg=need_jpg,\r\n                        need_json=need_json,\r\n                    )\r\n                    if ok:\r\n                        exported.append(msg)\r\n                        _write_log(log_fp, \"OK: {}\".format(msg))\r\n                    else:\r\n                        errors.append(\"{}: {}\".format(fname, msg))\r\n                        _write_log(log_fp, \"ERR: {} -> {}\".format(fname, msg))\r\n                except Exception as ex:\r\n                    errors.append(\"{}: {}\".format(fname, str(ex)))\r\n                    _write_log(log_fp, \"EXC: {} -> {}\".format(fname, str(ex)))\r\n\r\n                if processed % 10 == 0:\r\n                    try:\r\n                        System.GC.Collect()\r\n                    except Exception:\r\n                        pass\r\n    finally:\r\n        if dialog_attached:\r\n            try:\r\n                uiapp.DialogBoxShowing -= _on_dialog_box_showing\r\n            except Exception:\r\n                pass\r\n        _write_log(\r\n            log_fp,\r\n            \"DONE: exported={}, skipped={}, errors={}\".format(\r\n                len(exported), len(skipped), len(errors)\r\n            ),\r\n        )\r\n        if log_fp is not None:\r\n            try:\r\n                log_fp.close()\r\n            except Exception:\r\n                pass\r\n\r\n    OUT = {\r\n        \"exported_count\": len(exported),\r\n        \"skipped_existing\": len(skipped),\r\n        \"errors\": errors,\r\n        \"log_file\": log_path if log_fp is not None else \"\",\r\n        \"exported_files\": exported,\r\n    }\r\n",
       "Engine": "CPython3",
       "VariableInputPorts": true,
+      "Id": "d8e5d6bde5f28b629095fde1177431af",
       "NodeType": "PythonScriptNode",
-      "Id": "66666666-6666-6666-6666-666666666661",
       "Inputs": [
-        { "Id": "66666666-6666-6666-6666-666666666662", "Name": "IN[0]", "Description": "Input #0", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false },
-        { "Id": "66666666-6666-6666-6666-666666666663", "Name": "IN[1]", "Description": "Input #1", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false },
-        { "Id": "66666666-6666-6666-6666-666666666664", "Name": "IN[2]", "Description": "Input #2", "UsingDefaultValue": false,
-          "Level": 2, "UseLevels": false, "KeepListStructure": false },
-        { "Id": "66666666-6666-6666-6666-666666666665", "Name": "IN[3]", "Description": "Input #3", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false },
-        { "Id": "66666666-6666-6666-6666-666666666666", "Name": "IN[4]", "Description": "Input #4", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false }
+        {
+          "Id": "8e54684d04babca43b3d507345631898",
+          "Name": "IN[0]",
+          "Description": "Input #0",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "197e1038def3272a5c8046f08031f77c",
+          "Name": "IN[1]",
+          "Description": "Input #1",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "a8b06fd8b9787bdccdbe3201dbdfd42a",
+          "Name": "IN[2]",
+          "Description": "Input #2",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "bb9307c709a02c61d052936c65b39f7f",
+          "Name": "IN[3]",
+          "Description": "Input #3",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "ef93a5a643e1d11e47ace54616e827ca",
+          "Name": "IN[4]",
+          "Description": "Input #4",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
       ],
       "Outputs": [
-        { "Id": "66666666-6666-6666-6666-666666666667", "Name": "OUT", "Description": "Result of the python script", "UsingDefaultValue": false, "Level": 2, "UseLevels": false, "KeepListStructure": false }
+        {
+          "Id": "e28fed65869eb95085b4345a2af56d27",
+          "Name": "OUT",
+          "Description": "Result of the python script",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
       ],
       "Replication": "Disabled",
-      "Description": "Runs UCLAssets batch Revit thumbnail export"
+      "Description": "Runs an embedded Python script."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Watch, CoreNodeModels",
+      "WatchWidth": 320,
+      "WatchHeight": 220,
+      "Id": "87f00c92052a034aad72eed37bb49769",
+      "NodeType": "ExtensionNode",
+      "Inputs": [
+        {
+          "Id": "af031416d1360e9f63819cbd78de2035",
+          "Name": "",
+          "Description": "Node to evaluate.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Outputs": [
+        {
+          "Id": "3f15f6b7ac02a4aded0f43a1c58cf791",
+          "Name": "",
+          "Description": "Watch contents.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Visualize the node's output"
     }
   ],
   "Connectors": [
-    { "Start": "11111111-1111-1111-1111-111111111112", "End": "66666666-6666-6666-6666-666666666662", "Id": "c1" },
-    { "Start": "22222222-2222-2222-2222-222222222222", "End": "66666666-6666-6666-6666-666666666663", "Id": "c2" },
-    { "Start": "33333333-3333-3333-3333-333333333332", "End": "66666666-6666-6666-6666-666666666664", "Id": "c3" },
-    { "Start": "44444444-4444-4444-4444-444444444442", "End": "66666666-6666-6666-6666-666666666665", "Id": "c4" },
-    { "Start": "55555555-5555-5555-5555-555555555552", "End": "66666666-6666-6666-6666-666666666666", "Id": "c5" }
+    {
+      "Start": "9ac893ae503b3a0842c6ef3ea0d29aef",
+      "End": "8e54684d04babca43b3d507345631898",
+      "Id": "d2fcdfc2f36c3330558a8dd8c6fd6d7d",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "b4b30e6310c356faa80fa3776e7fb6cf",
+      "End": "197e1038def3272a5c8046f08031f77c",
+      "Id": "38bad751e4e72f5953762d6d3a3c5810",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "1837760350cfe100d5696a634a0cd7aa",
+      "End": "a8b06fd8b9787bdccdbe3201dbdfd42a",
+      "Id": "cf125250a93943de9e66d5844ee9056a",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "40b25522fe79fce7768edcadf3bc6ac2",
+      "End": "bb9307c709a02c61d052936c65b39f7f",
+      "Id": "6f9d0560253ea5cbef2b18fa9509b804",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "6eacfeebea5b6e0da4e7150ea9e88488",
+      "End": "ef93a5a643e1d11e47ace54616e827ca",
+      "Id": "dc2b1ae02d4ee4341bac8fdaa884380a",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "e28fed65869eb95085b4345a2af56d27",
+      "End": "af031416d1360e9f63819cbd78de2035",
+      "Id": "d7e9210348ff7343847c55d3133c9117",
+      "IsHidden": "False"
+    }
   ],
   "Dependencies": [],
+  "NodeLibraryDependencies": [],
+  "Thumbnail": "",
+  "GraphDocumentationURL": null,
+  "ExtensionWorkspaceData": [],
+  "Author": "UCLAssets",
+  "Linting": {
+    "activeLinter": "None",
+    "activeLinterId": "7b75fb44-43fd-4631-a878-29f4d5d8399a",
+    "warningCount": 0,
+    "errorCount": 0
+  },
+  "Bindings": [],
   "View": {
     "Dynamo": {
-      "ScaleFactor": 1.0,
+      "ScaleFactor": 1,
       "HasRunWithoutCrash": true,
       "IsVisibleInDynamoLibrary": true,
-      "Version": "2.16.0.0",
+      "Version": "2.16.2.5624",
       "RunType": "Manual",
       "RunPeriod": "1000"
     },
+    "Camera": {
+      "Name": "_Preview",
+      "EyeX": -17,
+      "EyeY": 24,
+      "EyeZ": 50,
+      "LookX": 12,
+      "LookY": -13,
+      "LookZ": -58,
+      "UpX": 0,
+      "UpY": 1,
+      "UpZ": 0
+    },
+    "ConnectorPins": [],
     "NodeViews": [
-      { "ShowGeometry": true, "Name": "Source Library Folder", "Id": "11111111-1111-1111-1111-111111111111", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 100 },
-      { "ShowGeometry": true, "Name": "Optional Output Folder", "Id": "22222222-2222-2222-2222-222222222221", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 210 },
-      { "ShowGeometry": true, "Name": "Pixel Width (1024)", "Id": "33333333-3333-3333-3333-333333333331", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 310 },
-      { "ShowGeometry": true, "Name": "Run Export", "Id": "44444444-4444-4444-4444-444444444441", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 410 },
-      { "ShowGeometry": true, "Name": "Overwrite Existing", "Id": "55555555-5555-5555-5555-555555555551", "IsSetAsInput": true, "IsSetAsOutput": false, "Excluded": false, "X": 100, "Y": 510 },
-      { "ShowGeometry": true, "Name": "Export-UCLAssetsThumbnails", "Id": "66666666-6666-6666-6666-666666666661", "IsSetAsInput": false, "IsSetAsOutput": true, "Excluded": false, "X": 460, "Y": 240 }
-    ]
+      {
+        "Name": "Source Library Folder (paste path)",
+        "ShowGeometry": true,
+        "Id": "8fe2b21b64f150cee5c0aac2c2d4d2f2",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 80
+      },
+      {
+        "Name": "Optional Output Folder (leave blank for sidecars)",
+        "ShowGeometry": true,
+        "Id": "6fb6ef19eaaa2cec6bb540f2706082e2",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 190
+      },
+      {
+        "Name": "Pixel Width (1024)",
+        "ShowGeometry": true,
+        "Id": "f46c9dab3f6ec99b226077a543715fb2",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 300
+      },
+      {
+        "Name": "Run Export (set True to run)",
+        "ShowGeometry": true,
+        "Id": "c988b4bb81f06c7dd858805f9524dbea",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 410
+      },
+      {
+        "Name": "Overwrite Existing",
+        "ShowGeometry": true,
+        "Id": "6fb35c0be8c2cabbbfe3e1c10070ddf0",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 520
+      },
+      {
+        "Name": "Export-UCLAssetsThumbnails",
+        "ShowGeometry": true,
+        "Id": "d8e5d6bde5f28b629095fde1177431af",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 480,
+        "Y": 220
+      },
+      {
+        "Name": "Export Summary",
+        "ShowGeometry": true,
+        "Id": "87f00c92052a034aad72eed37bb49769",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 780,
+        "Y": 220
+      }
+    ],
+    "Annotations": [],
+    "X": 40,
+    "Y": 40,
+    "Zoom": 0.85
   }
 }

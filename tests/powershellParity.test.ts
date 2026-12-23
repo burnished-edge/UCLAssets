@@ -234,5 +234,54 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(dragTray).toContain('ConvertFrom-SafeJson');
     expect(dragTray).toContain('SetFileDropList');
   });
+
+  it('ships a valid Dynamo .dyn graph with GUID IDs and exact embedded Export-UCLAssetsThumbnails.py', () => {
+    const dynPath = path.join(ROOT, 'tools', 'revit-dynamo', 'UCLAssets_BatchThumbnails.dyn');
+    const pyPath = path.join(ROOT, 'tools', 'revit-dynamo', 'Export-UCLAssetsThumbnails.py');
+    const dyn = JSON.parse(fs.readFileSync(dynPath, 'utf8'));
+    const pySource = fs.readFileSync(pyPath, 'utf8').replace(/\r\n/g, '\n');
+
+    const guidRe = /^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    expect(dyn.View?.Dynamo?.RunType).toBe('Manual');
+    expect(dyn.View?.Camera).toBeTruthy();
+    expect(Array.isArray(dyn.View?.ConnectorPins)).toBe(true);
+    expect(Array.isArray(dyn.View?.Annotations)).toBe(true);
+    expect(Array.isArray(dyn.Bindings)).toBe(true);
+    expect(Array.isArray(dyn.NodeLibraryDependencies)).toBe(true);
+
+    const outputPortIds = new Set<string>();
+    const inputPortIds = new Set<string>();
+    const nodeIds = new Set<string>();
+
+    for (const node of dyn.Nodes) {
+      expect(node.Id, `Invalid node Id: ${node.Id}`).toMatch(guidRe);
+      nodeIds.add(node.Id);
+      for (const p of node.Inputs ?? []) {
+        expect(p.Id, `Invalid input port Id: ${p.Id}`).toMatch(guidRe);
+        inputPortIds.add(p.Id);
+      }
+      for (const p of node.Outputs ?? []) {
+        expect(p.Id, `Invalid output port Id: ${p.Id}`).toMatch(guidRe);
+        outputPortIds.add(p.Id);
+      }
+    }
+
+    for (const nv of dyn.View.NodeViews) {
+      expect(nv.Id, `Invalid NodeView Id: ${nv.Id}`).toMatch(guidRe);
+      expect(nodeIds.has(nv.Id), `NodeView references unknown node: ${nv.Id}`).toBe(true);
+    }
+
+    for (const conn of dyn.Connectors) {
+      expect(conn.Id, `Invalid connector Id: ${conn.Id}`).toMatch(guidRe);
+      expect(outputPortIds.has(conn.Start), `Connector Start not an output port: ${conn.Start}`).toBe(true);
+      expect(inputPortIds.has(conn.End), `Connector End not an input port: ${conn.End}`).toBe(true);
+      expect(conn.IsHidden).toBe('False');
+    }
+
+    const pyNode = dyn.Nodes.find((n: { NodeType?: string }) => n.NodeType === 'PythonScriptNode');
+    expect(pyNode).toBeTruthy();
+    expect(String(pyNode.Code).replace(/\r\n/g, '\n')).toBe(pySource);
+  });
 });
 

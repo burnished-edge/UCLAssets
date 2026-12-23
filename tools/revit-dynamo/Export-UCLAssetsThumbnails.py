@@ -24,14 +24,19 @@ Dynamo Node Inputs:
 import json
 import os
 import clr
+import System
+from System.Collections.Generic import List
 
 clr.AddReference('RevitAPI')
 clr.AddReference('RevitServices')
 
 from Autodesk.Revit.DB import (
+    BasicFileInfo,
     BuiltInCategory,
     CategoryType,
+    DetachFromCentralOption,
     DisplayStyle,
+    ElementId,
     ExportRange,
     FamilyInstance,
     FilledRegion,
@@ -54,6 +59,8 @@ from Autodesk.Revit.DB import (
     ViewOrientation3D,
     ViewSheet,
     ViewType,
+    WorksetConfiguration,
+    WorksetConfigurationOption,
     XYZ,
     ZoomFitType,
 )
@@ -265,30 +272,72 @@ def pick_best_view(doc):
     return None
 
 
-def export_file_jpg_and_json(app, file_path, dest_jpg_path, dest_json_path):
-    open_opts = OpenOptions()
-    open_opts.Audit = False
-    mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(file_path)
-    doc = app.OpenDocumentFile(mp, open_opts)
+def _on_dialog_box_showing(sender, args):
+    try:
+        args.OverrideResult(1)
+    except Exception:
+        pass
+
+
+def _norm_path(p):
+    try:
+        return os.path.normcase(os.path.abspath(p))
+    except Exception:
+        return ""
+
+
+def _write_log(log_fp, msg):
+    if log_fp is None:
+        return
+    try:
+        log_fp.write(msg + "\n")
+        log_fp.flush()
+    except Exception:
+        pass
+
+
+def export_file_jpg_and_json(app, file_path, dest_jpg_path, dest_json_path, need_jpg=True, need_json=True):
+    low = file_path.lower()
+    if low.endswith('.rfa'):
+        doc = app.OpenDocumentFile(file_path)
+    else:
+        open_opts = OpenOptions()
+        open_opts.Audit = False
+        try:
+            bfi = BasicFileInfo.Extract(file_path)
+            if bfi is not None and bfi.IsWorkshared:
+                open_opts.DetachFromCentralOption = DetachFromCentralOption.DetachAndPreserveWorksets
+                wc = WorksetConfiguration(WorksetConfigurationOption.CloseAllWorksets)
+                open_opts.SetOpenWorksetsConfiguration(wc)
+        except Exception:
+            pass
+        mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(file_path)
+        doc = app.OpenDocumentFile(mp, open_opts)
+
     try:
         view = pick_best_view(doc)
         if view is None:
             return False, "No exportable view found"
 
-        # Always emit companion <stem>.uclassets.json for deep auto-tagging
-        try:
-            meta_obj = extract_sidecar_metadata(doc, view)
-            with open(dest_json_path, 'w') as jf:
-                jf.write(json.dumps(meta_obj, indent=2))
-        except Exception:
-            pass
+        json_ok = False
+        if need_json:
+            try:
+                meta_obj = extract_sidecar_metadata(doc, view)
+                with open(dest_json_path, 'w') as jf:
+                    jf.write(json.dumps(meta_obj, indent=2))
+                json_ok = True
+            except Exception:
+                pass
+
+        if not need_jpg:
+            if json_ok:
+                return True, dest_json_path
+            return False, "Failed to write .uclassets.json"
 
         base_no_ext = os.path.splitext(dest_jpg_path)[0]
         opts = ImageExportOptions()
         opts.FilePath = base_no_ext
         opts.ExportRange = ExportRange.SetOfViews
-        from System.Collections.Generic import List
-        from Autodesk.Revit.DB import ElementId
         ids = List[ElementId]()
         ids.Add(view.Id)
         opts.SetViewsAndSheets(ids)
@@ -314,54 +363,135 @@ def export_file_jpg_and_json(app, file_path, dest_jpg_path, dest_json_path):
             return True, dest_jpg_path
         return False, "Revit did not emit a JPEG output"
     finally:
-        # Close WITHOUT saving so source files remain 100% unmodified
-        doc.Close(False)
+        # Close WITHOUT saving and dispose so source files remain untouched and memory stays bounded
+        try:
+            doc.Close(False)
+        except Exception:
+            pass
+        try:
+            doc.Dispose()
+        except Exception:
+            pass
 
 
 if not run_export:
-    OUT = "Set IN[3] (Run) to True to export Harvest-grade JPEG thumbnails and .uclassets.json sidecars."
+    OUT = "Set IN[3] (Run Export) to True and click Run to export Harvest-grade JPEG thumbnails and .uclassets.json sidecars."
 elif not source_folder or not os.path.isdir(source_folder):
-    OUT = "Invalid sourceFolder path in IN[0]."
+    OUT = "Invalid Source Library Folder path in IN[0]: {}".format(source_folder)
 else:
     uiapp = DocumentManager.Instance.CurrentUIApplication
     app = uiapp.Application
+    active_doc_path = ""
+    try:
+        active_doc = DocumentManager.Instance.CurrentDBDocument
+        if active_doc is not None and active_doc.PathName:
+            active_doc_path = _norm_path(active_doc.PathName)
+    except Exception:
+        active_doc_path = ""
+
+    log_dir = output_folder if output_folder else source_folder
+    log_fp = None
+    log_path = os.path.join(log_dir, "_uclassets_export_log.txt")
+    try:
+        if not os.path.isdir(log_dir):
+            os.makedirs(log_dir)
+        log_fp = open(log_path, 'w')
+    except Exception:
+        log_fp = None
+
     exported = []
     skipped = []
     errors = []
+    processed = 0
 
-    for root, _, files in os.walk(source_folder):
-        for fname in sorted(files):
-            low = fname.lower()
-            if not (low.endswith('.rvt') or low.endswith('.rfa')):
-                continue
-            # Skip Revit numbered backup files like Name.0001.rvt
-            stem, _ = os.path.splitext(fname)
-            if len(stem) > 5 and stem[-5] == '.' and stem[-4:].isdigit():
-                continue
+    _write_log(log_fp, "UCLAssets Batch Export Started")
+    _write_log(log_fp, "Source: {}".format(source_folder))
+    _write_log(log_fp, "Output: {}".format(log_dir))
 
-            full_src = os.path.join(root, fname)
-            dest_dir = output_folder if output_folder else root
-            if not os.path.isdir(dest_dir):
-                os.makedirs(dest_dir)
-            dest_jpg = os.path.join(dest_dir, stem + ".jpg")
-            dest_json = os.path.join(dest_dir, stem + ".uclassets.json")
+    dialog_attached = False
+    try:
+        try:
+            uiapp.DialogBoxShowing += _on_dialog_box_showing
+            dialog_attached = True
+        except Exception:
+            dialog_attached = False
 
-            if os.path.exists(dest_jpg) and os.path.exists(dest_json) and not overwrite:
-                skipped.append(fname)
-                continue
+        for root, _, files in os.walk(source_folder):
+            for fname in sorted(files):
+                low = fname.lower()
+                if not (low.endswith('.rvt') or low.endswith('.rfa')):
+                    continue
+                # Skip Revit numbered backup files like Name.0001.rvt
+                stem, _ = os.path.splitext(fname)
+                if len(stem) > 5 and stem[-5] == '.' and stem[-4:].isdigit():
+                    continue
 
+                full_src = os.path.join(root, fname)
+                if active_doc_path and _norm_path(full_src) == active_doc_path:
+                    skipped.append("{} (currently open in Revit)".format(fname))
+                    _write_log(log_fp, "SKIP (active doc): {}".format(full_src))
+                    continue
+
+                dest_dir = output_folder if output_folder else root
+                if not os.path.isdir(dest_dir):
+                    os.makedirs(dest_dir)
+                dest_jpg = os.path.join(dest_dir, stem + ".jpg")
+                dest_json = os.path.join(dest_dir, stem + ".uclassets.json")
+
+                need_jpg = overwrite or (not os.path.exists(dest_jpg))
+                need_json = overwrite or (not os.path.exists(dest_json))
+                if not need_jpg and not need_json:
+                    skipped.append(fname)
+                    continue
+
+                processed += 1
+                _write_log(log_fp, "START [{}]: {}".format(processed, full_src))
+                try:
+                    ok, msg = export_file_jpg_and_json(
+                        app,
+                        full_src,
+                        dest_jpg,
+                        dest_json,
+                        need_jpg=need_jpg,
+                        need_json=need_json,
+                    )
+                    if ok:
+                        exported.append(msg)
+                        _write_log(log_fp, "OK: {}".format(msg))
+                    else:
+                        errors.append("{}: {}".format(fname, msg))
+                        _write_log(log_fp, "ERR: {} -> {}".format(fname, msg))
+                except Exception as ex:
+                    errors.append("{}: {}".format(fname, str(ex)))
+                    _write_log(log_fp, "EXC: {} -> {}".format(fname, str(ex)))
+
+                if processed % 10 == 0:
+                    try:
+                        System.GC.Collect()
+                    except Exception:
+                        pass
+    finally:
+        if dialog_attached:
             try:
-                ok, msg = export_file_jpg_and_json(app, full_src, dest_jpg, dest_json)
-                if ok:
-                    exported.append(msg)
-                else:
-                    errors.append("{}: {}".format(fname, msg))
-            except Exception as ex:
-                errors.append("{}: {}".format(fname, str(ex)))
+                uiapp.DialogBoxShowing -= _on_dialog_box_showing
+            except Exception:
+                pass
+        _write_log(
+            log_fp,
+            "DONE: exported={}, skipped={}, errors={}".format(
+                len(exported), len(skipped), len(errors)
+            ),
+        )
+        if log_fp is not None:
+            try:
+                log_fp.close()
+            except Exception:
+                pass
 
     OUT = {
         "exported_count": len(exported),
         "skipped_existing": len(skipped),
         "errors": errors,
+        "log_file": log_path if log_fp is not None else "",
         "exported_files": exported,
     }
