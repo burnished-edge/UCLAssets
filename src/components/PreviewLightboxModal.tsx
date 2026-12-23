@@ -302,21 +302,22 @@ export const PreviewLightboxModal: React.FC<PreviewLightboxModalProps> = ({ item
                 }
               }}
               style={{
-                maxWidth: '94%',
-                maxHeight: '94%',
+                maxWidth: '90%',
+                maxHeight: '90%',
                 objectFit: 'contain',
                 transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                 transformOrigin: 'center center',
                 transition: dragging ? 'none' : 'transform 100ms ease-out',
                 userSelect: 'none',
-                boxShadow: '0 12px 36px rgba(0,0,0,0.45)',
+                boxShadow: 'none',
+                padding: 16,
                 background: '#ffffff',
                 borderRadius: 4,
               }}
             />
           ) : (
-            <div style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 24 }}>
-              <Maximize2 size={32} style={{ opacity: 0.4, marginBottom: 10 }} />
+            <div style={{ textAlign: 'center', color: '#475569', padding: 24 }}>
+              <Maximize2 size={32} style={{ opacity: 0.45, marginBottom: 10 }} />
               <div style={{ fontWeight: 600 }}>No Preview Available</div>
               <div style={{ fontSize: 12, marginTop: 4 }}>
                 Attach a screenshot in the Inspector or run the Dynamo thumbnail exporter.

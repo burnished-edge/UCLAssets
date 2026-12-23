@@ -618,10 +618,139 @@ function Parse-TypeCatalogTxt {
     } catch { return $null }
 }
 
+$script:MetadataDbCache = @{}
+
+function Test-IsIgnoredSidecarMaterial {
+    param([string]$MatName)
+    if ([string]::IsNullOrWhiteSpace($MatName)) { return $true }
+    $low = $MatName.Trim().ToLowerInvariant()
+    $ignored = @('default', 'by category', 'generic', 'material', 'none', 'varies', 'tbd', 'analytical panels', 'analytical spaces', 'analytical surfaces', 'poche', 'air')
+    if ($ignored -contains $low) { return $true }
+    if ($low.StartsWith('default ') -or $low.StartsWith('phase -') -or $low.StartsWith('<')) { return $true }
+    return $false
+}
+
+function ConvertFrom-DynamoSidecarEntry {
+    param($Raw, [long]$MtimeTicks)
+    if (-not ($Raw -is [System.Collections.IDictionary])) { return $null }
+    $parts = New-Object System.Collections.ArrayList
+    if ($Raw['viewName']) { [void]$parts.Add(([string]$Raw['viewName']).Trim()) }
+    if ($Raw['titleOnSheet']) { [void]$parts.Add(([string]$Raw['titleOnSheet']).Trim()) }
+    $mats = New-Object System.Collections.ArrayList
+    foreach ($m in (Ensure-ArrayList $Raw['materials'])) {
+        $cm = ([string]$m).Trim()
+        if ($cm -and -not (Test-IsIgnoredSidecarMaterial $cm)) {
+            [void]$mats.Add($cm)
+            [void]$parts.Add($cm)
+        }
+    }
+    $types = New-Object System.Collections.ArrayList
+    foreach ($t in (Ensure-ArrayList $Raw['types'])) {
+        $ct = ([string]$t).Trim()
+        if ($ct) { [void]$types.Add($ct) }
+    }
+    foreach ($arrKey in @('textNotes', 'tagTexts', 'filledRegions', 'detailItems', 'nestedFamilies', 'subcategories', 'types')) {
+        foreach ($v in (Ensure-ArrayList $Raw[$arrKey])) {
+            $cv = ([string]$v).Trim()
+            if ($cv) { [void]$parts.Add($cv) }
+        }
+    }
+    $joined = $parts -join "`n"
+    if ($joined.Length -gt 16384) { $joined = $joined.Substring(0, 16384) }
+    $cat = if ($Raw['category']) { ([string]$Raw['category']).Trim() } else { $null }
+    $hostT = if ($Raw['hostType']) { ([string]$Raw['hostType']).Trim() } else { $null }
+    return @{
+        extractedText = $joined
+        materials     = $mats
+        revitCategory = $cat
+        revitHostType = $hostT
+        revitTypes    = $types
+        mtimeTicks    = $MtimeTicks
+    }
+}
+
+function Get-ConsolidatedMetadataDb {
+    param([string]$DbPath)
+    try {
+        $fi = New-Object System.IO.FileInfo($DbPath)
+        $ticks = $fi.LastWriteTimeUtc.Ticks
+        if ($script:MetadataDbCache.ContainsKey($DbPath)) {
+            $cached = $script:MetadataDbCache[$DbPath]
+            if ($cached['mtimeTicks'] -eq $ticks) { return $cached }
+        }
+        $raw = ConvertFrom-SafeJson (Read-Utf8Text $DbPath)
+        if (-not ($raw -is [System.Collections.IDictionary])) { return $null }
+        $rawEntries = $raw['entries']
+        $entries = @{}
+        $byBase = @{}
+        if ($rawEntries -is [System.Collections.IDictionary]) {
+            foreach ($ek in $rawEntries.psbase.Keys) {
+                $ev = $rawEntries[$ek]
+                if (-not ($ev -is [System.Collections.IDictionary])) { continue }
+                $nk = ([string]$ek).Replace('\', '/').ToLowerInvariant()
+                $entries[$nk] = $ev
+                $slashIdx = $nk.LastIndexOf('/')
+                $bn = if ($slashIdx -ge 0) { $nk.Substring($slashIdx + 1) } else { $nk }
+                if ($bn -and -not $byBase.ContainsKey($bn)) { $byBase[$bn] = $ev }
+            }
+        }
+        $obj = @{
+            mtimeTicks = $ticks
+            entries    = $entries
+            byBaseName = $byBase
+        }
+        $script:MetadataDbCache[$DbPath] = $obj
+        return $obj
+    } catch { return $null }
+}
+
 function Parse-DynamoSidecarJson {
     param([string]$FilePath)
-    $dir = [System.IO.Path]::GetDirectoryName($FilePath)
-    $stem = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
+    $fullPath = $FilePath
+    try { $fullPath = [System.IO.Path]::GetFullPath($FilePath) } catch {}
+    $dir = [System.IO.Path]::GetDirectoryName($fullPath)
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($fullPath)
+    $baseLow = [System.IO.Path]::GetFileName($fullPath).ToLowerInvariant()
+
+    # 1. Search up to 8 ancestors (+ Thumbnails/.thumbs) for consolidated uclassets-metadata.json
+    $candDirs = New-Object System.Collections.ArrayList
+    [void]$candDirs.Add($dir)
+    [void]$candDirs.Add([System.IO.Path]::Combine($dir, 'Thumbnails'))
+    [void]$candDirs.Add([System.IO.Path]::Combine($dir, '.thumbs'))
+    $cur = $dir
+    for ($depth = 0; $depth -lt 8; $depth++) {
+        $parent = $null
+        try { $parent = [System.IO.Path]::GetDirectoryName($cur) } catch {}
+        if ([string]::IsNullOrEmpty($parent) -or $parent -eq $cur) { break }
+        [void]$candDirs.Add($parent)
+        $cur = $parent
+    }
+
+    foreach ($cd in $candDirs) {
+        $dbPath = [System.IO.Path]::Combine($cd, 'uclassets-metadata.json')
+        if (-not [System.IO.File]::Exists($dbPath)) { continue }
+        $db = Get-ConsolidatedMetadataDb $dbPath
+        if ($null -eq $db) { continue }
+
+        $leaf = [System.IO.Path]::GetFileName($cd).ToLowerInvariant()
+        $relRoot = if ($leaf -eq 'thumbnails' -or $leaf -eq '.thumbs') { [System.IO.Path]::GetDirectoryName($cd) } else { $cd }
+        $rootNorm = $relRoot.TrimEnd('\', '/')
+        $relKey = ''
+        if ($fullPath.StartsWith($rootNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $relKey = $fullPath.Substring($rootNorm.Length).TrimStart('\', '/').Replace('\', '/').ToLowerInvariant()
+        }
+        $foundEntry = $null
+        if ($relKey -and $db['entries'].ContainsKey($relKey)) {
+            $foundEntry = $db['entries'][$relKey]
+        } elseif ($db['byBaseName'].ContainsKey($baseLow)) {
+            $foundEntry = $db['byBaseName'][$baseLow]
+        }
+        if ($null -ne $foundEntry) {
+            return ConvertFrom-DynamoSidecarEntry -Raw $foundEntry -MtimeTicks ([long]$db['mtimeTicks'])
+        }
+    }
+
+    # 2. Fallback to legacy per-file <stem>.uclassets.json sidecar
     $sidecarPath = $null
     foreach ($cd in @($dir, [System.IO.Path]::Combine($dir, 'Thumbnails'), [System.IO.Path]::Combine($dir, '.thumbs'))) {
         $cand = [System.IO.Path]::Combine($cd, "$stem.uclassets.json")
@@ -632,38 +761,7 @@ function Parse-DynamoSidecarJson {
     try {
         $fi = New-Object System.IO.FileInfo($sidecarPath)
         $raw = ConvertFrom-SafeJson (Read-Utf8Text $sidecarPath)
-        if (-not ($raw -is [System.Collections.IDictionary])) { return $null }
-        $parts = New-Object System.Collections.ArrayList
-        if ($raw['viewName']) { [void]$parts.Add(([string]$raw['viewName']).Trim()) }
-        if ($raw['titleOnSheet']) { [void]$parts.Add(([string]$raw['titleOnSheet']).Trim()) }
-        $mats = New-Object System.Collections.ArrayList
-        foreach ($m in (Ensure-ArrayList $raw['materials'])) {
-            $cm = ([string]$m).Trim()
-            if ($cm) { [void]$mats.Add($cm) }
-        }
-        $types = New-Object System.Collections.ArrayList
-        foreach ($t in (Ensure-ArrayList $raw['types'])) {
-            $ct = ([string]$t).Trim()
-            if ($ct) { [void]$types.Add($ct) }
-        }
-        foreach ($arrKey in @('textNotes', 'tagTexts', 'filledRegions', 'detailItems', 'materials', 'nestedFamilies', 'subcategories', 'types')) {
-            foreach ($v in (Ensure-ArrayList $raw[$arrKey])) {
-                $cv = ([string]$v).Trim()
-                if ($cv) { [void]$parts.Add($cv) }
-            }
-        }
-        $joined = $parts -join "`n"
-        if ($joined.Length -gt 16384) { $joined = $joined.Substring(0, 16384) }
-        $cat = if ($raw['category']) { ([string]$raw['category']).Trim() } else { $null }
-        $hostT = if ($raw['hostType']) { ([string]$raw['hostType']).Trim() } else { $null }
-        return @{
-            extractedText = $joined
-            materials     = $mats
-            revitCategory = $cat
-            revitHostType = $hostT
-            revitTypes    = $types
-            mtimeTicks    = $fi.LastWriteTimeUtc.Ticks
-        }
+        return ConvertFrom-DynamoSidecarEntry -Raw $raw -MtimeTicks $fi.LastWriteTimeUtc.Ticks
     } catch { return $null }
 }
 

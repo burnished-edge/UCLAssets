@@ -275,6 +275,157 @@ export function parseTypeCatalogTxt(rfaFilePath: string): {
   };
 }
 
+const METADATA_DB_FILENAME = 'uclassets-metadata.json';
+const IGNORED_SIDE_MATERIALS = new Set([
+  'default',
+  'by category',
+  'generic',
+  'material',
+  'none',
+  'varies',
+  'tbd',
+  'analytical panels',
+  'analytical spaces',
+  'analytical surfaces',
+  'poche',
+  'air',
+]);
+
+function isIgnoredSidecarMaterial(name: string): boolean {
+  const low = name.trim().toLowerCase();
+  if (!low || IGNORED_SIDE_MATERIALS.has(low)) return true;
+  return low.startsWith('default ') || low.startsWith('phase -') || low.startsWith('<');
+}
+
+const metadataDbCache = new Map<
+  string,
+  { mtimeMs: number; entries: Record<string, Record<string, unknown>>; byBaseName: Map<string, Record<string, unknown>> }
+>();
+
+function loadConsolidatedMetadataDb(dbPath: string): {
+  mtimeMs: number;
+  entries: Record<string, Record<string, unknown>>;
+  byBaseName: Map<string, Record<string, unknown>>;
+} | null {
+  try {
+    const mtimeMs = fs.statSync(dbPath).mtimeMs;
+    const cached = metadataDbCache.get(dbPath);
+    if (cached && cached.mtimeMs === mtimeMs) return cached;
+
+    const raw = JSON.parse(fs.readFileSync(dbPath, 'utf8')) as Record<string, unknown>;
+    const rawEntries = raw && typeof raw.entries === 'object' && raw.entries !== null
+      ? (raw.entries as Record<string, unknown>)
+      : {};
+    const entries: Record<string, Record<string, unknown>> = {};
+    const byBaseName = new Map<string, Record<string, unknown>>();
+    for (const [k, v] of Object.entries(rawEntries)) {
+      if (!v || typeof v !== 'object') continue;
+      const normKey = k.replace(/\\/g, '/').toLowerCase();
+      const obj = v as Record<string, unknown>;
+      entries[normKey] = obj;
+      const base = normKey.split('/').pop();
+      if (base && !byBaseName.has(base)) byBaseName.set(base, obj);
+    }
+    const entry = { mtimeMs, entries, byBaseName };
+    metadataDbCache.set(dbPath, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function findConsolidatedMetadataMatch(filePath: string): {
+  entry: Record<string, unknown>;
+  mtimeMs: number;
+} | null {
+  const startDir = path.dirname(path.resolve(filePath));
+  const candidateDirs: string[] = [
+    startDir,
+    path.join(startDir, 'Thumbnails'),
+    path.join(startDir, '.thumbs'),
+  ];
+  let cur = startDir;
+  for (let i = 0; i < 8; i++) {
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    candidateDirs.push(parent);
+    cur = parent;
+  }
+
+  const baseNameLow = path.basename(filePath).toLowerCase();
+  const resolvedFile = path.resolve(filePath);
+
+  for (const dir of candidateDirs) {
+    const dbPath = path.join(dir, METADATA_DB_FILENAME);
+    if (!fs.existsSync(dbPath)) continue;
+    const db = loadConsolidatedMetadataDb(dbPath);
+    if (!db) continue;
+
+    // For Thumbnails/.thumbs, compute relative path from startDir
+    const relRoot =
+      path.basename(dir).toLowerCase() === 'thumbnails' || path.basename(dir).toLowerCase() === '.thumbs'
+        ? path.dirname(dir)
+        : dir;
+    const relKey = path.relative(relRoot, resolvedFile).replace(/\\/g, '/').toLowerCase();
+    const direct = db.entries[relKey];
+    if (direct) return { entry: direct, mtimeMs: db.mtimeMs };
+
+    const byBase = db.byBaseName.get(baseNameLow);
+    if (byBase) return { entry: byBase, mtimeMs: db.mtimeMs };
+  }
+  return null;
+}
+
+function convertSidecarEntry(
+  raw: Record<string, unknown>,
+  mtimeMs: number
+): {
+  extractedText: string;
+  materials: string[];
+  revitCategory?: string;
+  revitHostType?: string;
+  revitTypes?: string[];
+  mtimeMs?: number;
+} {
+  const toStrArr = (v: unknown): string[] =>
+    Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
+
+  const textNotes = toStrArr(raw.textNotes);
+  const tagTexts = toStrArr(raw.tagTexts);
+  const filledRegions = toStrArr(raw.filledRegions);
+  const detailItems = toStrArr(raw.detailItems);
+  const materials = toStrArr(raw.materials).filter((m) => !isIgnoredSidecarMaterial(m));
+  const nestedFamilies = toStrArr(raw.nestedFamilies);
+  const subcategories = toStrArr(raw.subcategories);
+  const revitTypes = toStrArr(raw.types);
+  const viewName = typeof raw.viewName === 'string' ? raw.viewName.trim() : '';
+  const titleOnSheet = typeof raw.titleOnSheet === 'string' ? raw.titleOnSheet.trim() : '';
+  const revitCategory = typeof raw.category === 'string' ? raw.category.trim() || undefined : undefined;
+  const revitHostType = typeof raw.hostType === 'string' ? raw.hostType.trim() || undefined : undefined;
+
+  const parts = [
+    viewName,
+    titleOnSheet,
+    ...textNotes,
+    ...tagTexts,
+    ...filledRegions,
+    ...detailItems,
+    ...materials,
+    ...nestedFamilies,
+    ...subcategories,
+    ...revitTypes,
+  ].filter(Boolean);
+
+  return {
+    extractedText: parts.join('\n').slice(0, 16384),
+    materials,
+    revitCategory,
+    revitHostType,
+    revitTypes: revitTypes.length > 0 ? revitTypes : undefined,
+    mtimeMs,
+  };
+}
+
 export function findDynamoSidecarPath(filePath: string): string | null {
   const dir = path.dirname(filePath);
   const stem = path.basename(filePath, path.extname(filePath));
@@ -294,49 +445,20 @@ export function parseDynamoSidecarJson(filePath: string): {
   revitTypes?: string[];
   mtimeMs?: number;
 } | null {
+  // 1. Prefer consolidated uclassets-metadata.json at library root / ancestor
+  const consolidated = findConsolidatedMetadataMatch(filePath);
+  if (consolidated) {
+    return convertSidecarEntry(consolidated.entry, consolidated.mtimeMs);
+  }
+
+  // 2. Fallback to legacy per-file <stem>.uclassets.json sidecar
   const sidecarPath = findDynamoSidecarPath(filePath);
   if (!sidecarPath) return null;
 
   try {
     const mtimeMs = fs.statSync(sidecarPath).mtimeMs;
     const raw = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as Record<string, unknown>;
-    const toStrArr = (v: unknown): string[] =>
-      Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
-
-    const textNotes = toStrArr(raw.textNotes);
-    const tagTexts = toStrArr(raw.tagTexts);
-    const filledRegions = toStrArr(raw.filledRegions);
-    const detailItems = toStrArr(raw.detailItems);
-    const materials = toStrArr(raw.materials);
-    const nestedFamilies = toStrArr(raw.nestedFamilies);
-    const subcategories = toStrArr(raw.subcategories);
-    const revitTypes = toStrArr(raw.types);
-    const viewName = typeof raw.viewName === 'string' ? raw.viewName.trim() : '';
-    const titleOnSheet = typeof raw.titleOnSheet === 'string' ? raw.titleOnSheet.trim() : '';
-    const revitCategory = typeof raw.category === 'string' ? raw.category.trim() || undefined : undefined;
-    const revitHostType = typeof raw.hostType === 'string' ? raw.hostType.trim() || undefined : undefined;
-
-    const parts = [
-      viewName,
-      titleOnSheet,
-      ...textNotes,
-      ...tagTexts,
-      ...filledRegions,
-      ...detailItems,
-      ...materials,
-      ...nestedFamilies,
-      ...subcategories,
-      ...revitTypes,
-    ].filter(Boolean);
-
-    return {
-      extractedText: parts.join('\n').slice(0, 16384),
-      materials,
-      revitCategory,
-      revitHostType,
-      revitTypes: revitTypes.length > 0 ? revitTypes : undefined,
-      mtimeMs,
-    };
+    return convertSidecarEntry(raw, mtimeMs);
   } catch {
     return null;
   }

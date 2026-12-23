@@ -130,7 +130,7 @@ function Discover-IndexableFiles {
                     $fn = [System.IO.Path]::GetFileName($f)
                     $fnLow = $fn.ToLowerInvariant()
                     if ($fn.StartsWith('.uclassets')) { continue }
-                    if ($fnLow.EndsWith('.uclassets.json')) { continue }
+                    if ($fnLow.EndsWith('.uclassets.json') -or $fnLow -eq 'uclassets-metadata.json' -or $fnLow -eq 'uclassets-metadata.json.tmp' -or $fnLow -eq '_uclassets_export_log.txt') { continue }
                     if ($isCatalogRoot -and ($fn -ieq 'catalog.meta.json' -or $fn -ieq 'snapshot.json')) { continue }
                     if ($fn -match '\.\d{4}\.(rvt|rfa|rte|rft)$') {
                         $skippedBackups++

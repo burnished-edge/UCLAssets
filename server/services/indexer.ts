@@ -174,7 +174,14 @@ export function discoverIndexableFiles(options: {
           subfolderCount += 1;
           queue.push({ dir: full, segs: [...segs, ent.name] });
         } else if (ent.isFile()) {
-          if (low.endsWith('.uclassets.json')) continue;
+          if (
+            low.endsWith('.uclassets.json') ||
+            low === 'uclassets-metadata.json' ||
+            low === 'uclassets-metadata.json.tmp' ||
+            low === '_uclassets_export_log.txt'
+          ) {
+            continue;
+          }
           if (isCatalogRoot && (low === 'catalog.meta.json' || low === 'snapshot.json')) continue;
           if (REVIT_BACKUP_RE.test(ent.name)) {
             skippedBackups += 1;

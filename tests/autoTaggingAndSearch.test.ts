@@ -456,4 +456,64 @@ describe('AEC Auto-Tagging & Deep Search', () => {
     resetTaxonomyOverride(catalogDir);
     expect(loadTaxonomy(catalogDir).isOverride).toBe(false);
   });
+
+  it('reads consolidated uclassets-metadata.json for nested Revit files, filters system materials, and skips helper files', () => {
+    const libDir = makeTempDir('uclassets-db-');
+    const nestedDir = path.join(libDir, 'Electrical', 'CableTray');
+    fs.mkdirSync(nestedDir, { recursive: true });
+
+    const rfaPath = path.join(nestedDir, 'Ladder_Union.rfa');
+    const rvtPath = path.join(nestedDir, 'WP_Detail.rvt');
+    fs.writeFileSync(rfaPath, 'dummy');
+    fs.writeFileSync(rvtPath, 'dummy');
+
+    // Legacy per-file sidecar and log file should also be skipped during discovery
+    fs.writeFileSync(path.join(nestedDir, 'Ladder_Union.uclassets.json'), '{}');
+    fs.writeFileSync(path.join(libDir, '_uclassets_export_log.txt'), 'log');
+
+    const dbPath = path.join(libDir, 'uclassets-metadata.json');
+    fs.writeFileSync(
+      dbPath,
+      JSON.stringify({
+        schemaVersion: 2,
+        sourceRoot: libDir,
+        entries: {
+          'electrical/cabletray/ladder_union.rfa': {
+            schemaVersion: 2,
+            isFamily: true,
+            category: 'Cable Tray Fittings',
+            hostType: 'Freestanding',
+            materials: ['Analytical Panels', 'Glass', 'Phase - Demo', 'Phase - Exist', 'Poche'],
+            types: ['Standard'],
+          },
+          'electrical/cabletray/wp_detail.rvt': {
+            schemaVersion: 2,
+            isFamily: false,
+            viewName: 'WATERPROOFING DETAIL',
+            textNotes: ['FLUID-APPLIED WATERPROOFING MEMBRANE'],
+          },
+        },
+      }),
+      'utf8'
+    );
+
+    // Consolidated lookup works for nested files and filters Revit system/phase materials
+    const parsedRfa = parseDynamoSidecarJson(rfaPath);
+    expect(parsedRfa).not.toBeNull();
+    expect(parsedRfa!.revitCategory).toBe('Cable Tray Fittings');
+    expect(parsedRfa!.revitHostType).toBe('Freestanding');
+    expect(parsedRfa!.materials).toEqual(['Glass']);
+    expect(parsedRfa!.extractedText).not.toContain('Analytical Panels');
+    expect(parsedRfa!.extractedText).not.toContain('Phase - Demo');
+    expect(parsedRfa!.extractedText).not.toContain('Poche');
+
+    const parsedRvt = parseDynamoSidecarJson(rvtPath);
+    expect(parsedRvt).not.toBeNull();
+    expect(parsedRvt!.extractedText).toContain('FLUID-APPLIED WATERPROOFING MEMBRANE');
+
+    // discoverIndexableFiles must skip uclassets-metadata.json, legacy *.uclassets.json, and _uclassets_export_log.txt
+    const disc = discoverIndexableFiles({ paths: [libDir] });
+    const names = disc.entries.map((e) => path.basename(e.filePath)).sort();
+    expect(names).toEqual(['Ladder_Union.rfa', 'WP_Detail.rvt']);
+  });
 });

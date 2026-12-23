@@ -105,6 +105,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(aecParsers).toContain('Invoke-WindowsOcrOnImage');
     expect(aecParsers).toContain('Parse-TypeCatalogTxt');
     expect(aecParsers).toContain('Parse-DynamoSidecarJson');
+    expect(aecParsers).toContain('uclassets-metadata.json');
+    expect(aecParsers).toContain('Get-ConsolidatedMetadataDb');
 
     const aecTax = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'AecTaxonomy.ps1'), 'utf8');
     expect(aecTax).toContain('Get-AecTaxonomy');
@@ -115,6 +117,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
 
     const psIndexer = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'IndexerAndStream.ps1'), 'utf8');
     expect(psIndexer).toContain('.uclassets.json');
+    expect(psIndexer).toContain('uclassets-metadata.json');
+    expect(psIndexer).toContain('_uclassets_export_log.txt');
     expect(psIndexer).toContain('Test-IsRevitTypeCatalogTxt');
     expect(psIndexer).toContain('Merge-AutoTagsWithSuppression');
 
