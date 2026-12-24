@@ -21,15 +21,29 @@ function Test-IsAbsoluteWinOrPosixPath {
     return $false
 }
 
+$script:DriveResolutionCache = @{}
+$script:LibRootInfoCache = @{}
+
 function Resolve-MappedDriveToUnc {
     param([string]$RawPath)
     if ([string]::IsNullOrWhiteSpace($RawPath)) { return $RawPath }
     $p = $RawPath.Trim()
     if ((Test-IsPortableToken $p) -or $p.StartsWith('\\')) { return $p }
-    if ($p -notmatch '^([a-zA-Z]):([\\/].*)?$') { return $p }
+    if ($p.Length -lt 2 -or $p[1] -ne ':') { return $p }
+    $c0 = $p[0]
+    if (-not (($c0 -ge 'a' -and $c0 -le 'z') -or ($c0 -ge 'A' -and $c0 -le 'Z'))) { return $p }
+    if ($p.Length -gt 2 -and $p[2] -ne '\' -and $p[2] -ne '/') { return $p }
 
-    $letter = $matches[1].ToUpperInvariant()
-    $rest = if ($matches[2]) { $matches[2] } else { '' }
+    $letter = ([string]$c0).ToUpperInvariant()
+    $rest = if ($p.Length -gt 2) { $p.Substring(2) } else { '' }
+
+    if ($script:DriveResolutionCache.ContainsKey($letter)) {
+        $cachedUnc = $script:DriveResolutionCache[$letter]
+        if ([string]::IsNullOrEmpty($cachedUnc)) { return $p }
+        $cleanRest = $rest.Replace('/', '\')
+        if ($cleanRest -and -not $cleanRest.StartsWith('\')) { $cleanRest = '\' + $cleanRest }
+        return ($cachedUnc + $cleanRest)
+    }
 
     # Fast-path skip for local fixed/removable drives (only resolve Network drives)
     $isNetwork = $false
@@ -38,13 +52,17 @@ function Resolve-MappedDriveToUnc {
         if ($di.DriveType -eq [System.IO.DriveType]::Network) {
             $isNetwork = $true
         } else {
+            $script:DriveResolutionCache[$letter] = ''
             return $p
         }
     } catch {
         # Disconnected or virtual mapped drive may throw; continue to PSDrive/Registry check
         $isNetwork = $true
     }
-    if (-not $isNetwork) { return $p }
+    if (-not $isNetwork) {
+        $script:DriveResolutionCache[$letter] = ''
+        return $p
+    }
 
     $uncRoot = $null
     try {
@@ -74,10 +92,12 @@ function Resolve-MappedDriveToUnc {
     }
 
     if ($uncRoot) {
+        $script:DriveResolutionCache[$letter] = $uncRoot
         $cleanRest = $rest.Replace('/', '\')
         if ($cleanRest -and -not $cleanRest.StartsWith('\')) { $cleanRest = '\' + $cleanRest }
         return ($uncRoot + $cleanRest)
     }
+    $script:DriveResolutionCache[$letter] = ''
     return $p
 }
 
@@ -163,6 +183,23 @@ function Get-LibraryRootFromCatalogPath {
     return Format-NormalizedPathInfo $info
 }
 
+function Get-CachedLibRootInfo {
+    param([string]$CatalogPath)
+    if ($script:LibRootInfoCache.ContainsKey($CatalogPath)) {
+        return $script:LibRootInfoCache[$CatalogPath]
+    }
+    $libRoot = Get-LibraryRootFromCatalogPath $CatalogPath
+    $baseInfo = Split-NormalizedPathInfo $libRoot
+    $prefix = if ($libRoot.EndsWith('\')) { $libRoot } else { $libRoot + '\' }
+    $entry = @{
+        libRoot       = $libRoot
+        libRootPrefix = $prefix
+        baseInfo      = $baseInfo
+    }
+    $script:LibRootInfoCache[$CatalogPath] = $entry
+    return $entry
+}
+
 function ConvertTo-PortablePath {
     param(
         [string]$AbsPath,
@@ -171,10 +208,31 @@ function ConvertTo-PortablePath {
     )
     if ([string]::IsNullOrWhiteSpace($AbsPath) -or [string]::IsNullOrWhiteSpace($CatalogPath)) { return $AbsPath }
     $trimmed = $AbsPath.Trim()
-    if ((Test-IsPortableToken $trimmed) -or ($trimmed -match '^https?://')) { return $trimmed }
+    if ((Test-IsPortableToken $trimmed) -or $trimmed.StartsWith('http://', [System.StringComparison]::OrdinalIgnoreCase) -or $trimmed.StartsWith('https://', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $trimmed
+    }
 
-    $libRoot = Get-LibraryRootFromCatalogPath $CatalogPath
-    $baseInfo = Split-NormalizedPathInfo $libRoot
+    $cached = Get-CachedLibRootInfo $CatalogPath
+    $libRoot = [string]$cached['libRoot']
+    $prefix = [string]$cached['libRootPrefix']
+
+    # O(1) prefix fast-path for standard paths inside library root (no '..' segments)
+    if (-not $trimmed.Contains('..')) {
+        $normWin = if ($trimmed.IndexOf('/') -ge 0) { $trimmed.Replace('/', '\') } else { $trimmed }
+        if ($normWin.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $normWin.Substring($prefix.Length).TrimEnd('\')
+            if ([string]::IsNullOrEmpty($rel)) { return $script:PortablePrefix }
+            return ($script:PortablePrefix + '/' + $rel.Replace('\', '/'))
+        }
+        if ([string]::Equals($normWin.TrimEnd('\'), $libRoot.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $script:PortablePrefix
+        }
+        if (-not $AllowSibling) {
+            return $trimmed
+        }
+    }
+
+    $baseInfo = $cached['baseInfo']
     $targetInfo = Split-NormalizedPathInfo $trimmed
     if ($null -eq $baseInfo -or $null -eq $targetInfo) { return $trimmed }
     if ($baseInfo['style'] -ne $targetInfo['style'] -or $baseInfo['rootKey'] -ne $targetInfo['rootKey']) {
@@ -212,11 +270,23 @@ function Resolve-PortablePath {
     $trimmed = $StoredPath.Trim()
     if (-not (Test-IsPortableToken $trimmed)) { return $StoredPath }
 
-    $libRoot = Get-LibraryRootFromCatalogPath $CatalogPath
-    $baseInfo = Split-NormalizedPathInfo $libRoot
+    $cached = Get-CachedLibRootInfo $CatalogPath
+    $libRoot = [string]$cached['libRoot']
+    if ($trimmed.Length -eq $script:PortablePrefix.Length) {
+        return $libRoot
+    }
+
+    $rest = $trimmed.Substring($script:PortablePrefix.Length + 1)
+    # O(1) string concat fast-path for standard @lib/sub/file paths (99.9% of items)
+    if (-not $rest.Contains('..') -and -not $rest.Contains('./') -and -not $rest.Contains('.\')) {
+        $relWin = $rest.Replace('/', '\').TrimStart('\')
+        if ([string]::IsNullOrEmpty($relWin)) { return $libRoot }
+        return ([string]$cached['libRootPrefix'] + $relWin)
+    }
+
+    $baseInfo = $cached['baseInfo']
     if ($null -eq $baseInfo) { return $StoredPath }
 
-    $rest = if ($trimmed.Length -gt $script:PortablePrefix.Length) { $trimmed.Substring($script:PortablePrefix.Length + 1) } else { '' }
     $combined = New-Object System.Collections.ArrayList
     foreach ($s in $baseInfo['segments']) { [void]$combined.Add($s) }
     if ($rest) {
@@ -229,8 +299,13 @@ function Resolve-PortablePath {
             }
         }
     }
-    $baseInfo['segments'] = $combined
-    return Format-NormalizedPathInfo $baseInfo
+    $resolvedInfo = @{
+        style       = $baseInfo['style']
+        rootKey     = $baseInfo['rootKey']
+        rootDisplay = $baseInfo['rootDisplay']
+        segments    = $combined
+    }
+    return Format-NormalizedPathInfo $resolvedInfo
 }
 
 function Get-PortableRelativeDir {
@@ -293,11 +368,13 @@ function ConvertTo-DehydratedPath {
 
 function Copy-ShallowDict {
     param($Dict)
-    $copy = @{}
-    if ($Dict -is [System.Collections.IDictionary]) {
-        foreach ($k in $Dict.psbase.Keys) { $copy[$k] = $Dict[$k] }
+    if ($Dict -is [hashtable]) {
+        return $Dict.Clone()
     }
-    return $copy
+    if ($Dict -is [System.Collections.IDictionary]) {
+        return (New-Object System.Collections.Hashtable($Dict, [System.StringComparer]::OrdinalIgnoreCase))
+    }
+    return @{}
 }
 
 function Copy-DeepCatalogValue {
@@ -324,23 +401,39 @@ function ConvertTo-HydratedItem {
         [string]$CatalogPath
     )
     if (-not ($RawItem -is [System.Collections.IDictionary])) { return $RawItem }
+    if ([string]::IsNullOrWhiteSpace($CatalogPath) -or [string]$RawItem['itemType'] -ne 'file') {
+        return (Copy-ShallowDict $RawItem)
+    }
+    $rawFp = [string]$RawItem['filePath']
+    $fpPortable = ($rawFp.Length -ge 4 -and $rawFp.StartsWith('@lib', [System.StringComparison]::OrdinalIgnoreCase) -and (Test-IsPortableToken $rawFp))
+
+    $rawMeta = $RawItem['metadata']
+    $spPortable = $false
+    $sppPortable = $false
+    if ($rawMeta -is [System.Collections.IDictionary]) {
+        $spVal = [string]$rawMeta['sidecarPath']
+        if ($spVal.Length -ge 4 -and $spVal.StartsWith('@lib', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $spPortable = Test-IsPortableToken $spVal
+        }
+        $sppVal = [string]$rawMeta['sidecarPdfPath']
+        if ($sppVal.Length -ge 4 -and $sppVal.StartsWith('@lib', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $sppPortable = Test-IsPortableToken $sppVal
+        }
+    }
+
     $it = Copy-ShallowDict $RawItem
-    if ($it['metadata'] -is [System.Collections.IDictionary]) {
-        $it['metadata'] = Copy-ShallowDict $it['metadata']
+    if ($fpPortable) {
+        $it['filePath'] = Resolve-PortablePath -StoredPath $rawFp -CatalogPath $CatalogPath
     }
-    if ([string]::IsNullOrWhiteSpace($CatalogPath) -or [string]$it['itemType'] -ne 'file') {
-        return $it
-    }
-    if ($it['filePath'] -and (Test-IsPortableToken ([string]$it['filePath']))) {
-        $it['filePath'] = Resolve-PortablePath -StoredPath ([string]$it['filePath']) -CatalogPath $CatalogPath
-    }
-    if ($it['metadata'] -is [System.Collections.IDictionary]) {
-        if ($it['metadata']['sidecarPath'] -and (Test-IsPortableToken ([string]$it['metadata']['sidecarPath']))) {
-            $it['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPath']) -CatalogPath $CatalogPath
+    if ($spPortable -or $sppPortable) {
+        $mCopy = Copy-ShallowDict $rawMeta
+        if ($spPortable) {
+            $mCopy['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$mCopy['sidecarPath']) -CatalogPath $CatalogPath
         }
-        if ($it['metadata']['sidecarPdfPath'] -and (Test-IsPortableToken ([string]$it['metadata']['sidecarPdfPath']))) {
-            $it['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
+        if ($sppPortable) {
+            $mCopy['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$mCopy['sidecarPdfPath']) -CatalogPath $CatalogPath
         }
+        $it['metadata'] = $mCopy
     }
     return $it
 }

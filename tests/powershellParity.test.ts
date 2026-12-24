@@ -247,8 +247,13 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       // Enforce pure ASCII in .ps1 files (BOM-less UTF-8 can be read as Windows-1252 by PS 5.1)
       expect(text, `${path.basename(file)}: non-ASCII character`).not.toMatch(/[^\x00-\x7F]/);
 
-      // Disallow JavaScriptSerializer.Serialize (fails with circular PSParameterizedProperty on PS 5.1 PSObjects)
-      expect(text, `${path.basename(file)}: forbidden .Serialize(`).not.toMatch(/\.Serialize\s*\(/i);
+      // Disallow unguarded JavaScriptSerializer.Serialize outside ConvertTo-SafeJson (fails with circular PSParameterizedProperty on PSObjects if unguarded)
+      if (path.basename(file) !== 'CatalogStore.ps1') {
+        expect(text, `${path.basename(file)}: forbidden .Serialize(`).not.toMatch(/\.Serialize\s*\(/i);
+      } else {
+        const serMatches = text.match(/\.Serialize\s*\(/gi) || [];
+        expect(serMatches.length).toBeLessThanOrEqual(1);
+      }
 
       // Disallow raw .Keys/.Values on hashtables/dictionaries (keys named 'keys'/'values' shadow Hashtable.Keys in PS)
       expect(text, `${path.basename(file)}: raw .Keys/.Values without .psbase`).not.toMatch(
@@ -278,11 +283,17 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     const catalogStore = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'CatalogStore.ps1'), 'utf8');
     const indexer = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'IndexerAndStream.ps1'), 'utf8');
     const dragTray = fs.readFileSync(path.join(ROOT, 'windows', 'DragTray.ps1'), 'utf8');
+    const pathPort = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'PathPortability.ps1'), 'utf8');
+    const parallelPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'ParallelWorker.ps1'), 'utf8');
+    const queryPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'CatalogQuery.ps1'), 'utf8');
 
     const convertMutable = extractFn(catalogStore, 'ConvertTo-MutablePsObject');
     expect(convertMutable).toMatch(/return\s+,\$list\b/);
     expect(convertMutable).toContain('.psbase.Keys');
-    expect(extractFn(catalogStore, 'ConvertFrom-SafeJson')).toMatch(/return\s+,\$res\b/);
+    const convertFromJson = extractFn(catalogStore, 'ConvertFrom-SafeJson');
+    expect(convertFromJson).toMatch(/return\s+,\$res\b/);
+    expect(convertFromJson).toContain('DeserializeObject');
+    expect(convertFromJson).not.toContain('ConvertTo-MutablePsObject');
 
     const ensureArrayList = extractFn(catalogStore, 'Ensure-ArrayList');
     expect(ensureArrayList).toMatch(/return\s+,\$list\b/);
@@ -293,7 +304,23 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(writeJson).toContain('System.Collections.IDictionary');
     expect(writeJson).toContain('PSParameterizedProperty');
     expect(writeJson).toContain('.psbase.Keys');
-    expect(extractFn(catalogStore, 'ConvertTo-SafeJson')).toContain('System.Text.StringBuilder');
+    const convertToJson = extractFn(catalogStore, 'ConvertTo-SafeJson');
+    expect(convertToJson).toContain('System.Text.StringBuilder');
+    expect(convertToJson).toContain('try');
+    expect(convertToJson).toContain('catch');
+    expect(convertToJson).toContain('Write-JsonValue');
+
+    // Verify channel-load & bulk-indexing fast-paths
+    expect(pathPort).toContain('DriveResolutionCache');
+    expect(pathPort).toContain('LibRootInfoCache');
+    expect(pathPort).toContain('$Dict.Clone()');
+    expect(parallelPs1).toContain('Build-IndexedItemPair');
+    expect(parallelPs1).toContain('writtenThumbIds');
+    expect(catalogStore).toContain('PreDehydrated');
+    expect(catalogStore).toContain('PreHydratedItems');
+    expect(catalogStore).toContain('DeferStats');
+    expect(catalogStore).toContain('[PERF] LoadChannel');
+    expect(queryPs1).toContain('[PERF] Query');
 
     const personalGet = extractFn(catalogStore, 'Get-PersonalPalettesList');
     const personalGetReturns = personalGet.match(/return\b[^\r\n;]*/g) || [];

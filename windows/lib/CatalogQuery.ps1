@@ -63,8 +63,11 @@ function Get-ItemSearchHaystack {
             if ($mv) { [void]$sb.Append([string]$mv).Append(' ') }
         }
         if ($meta['revitTypes']) {
-            foreach ($rt in (Ensure-ArrayList $meta['revitTypes'])) {
-                if ($rt) { [void]$sb.Append([string]$rt).Append(' ') }
+            $rtVal = $meta['revitTypes']
+            if ($rtVal -is [System.Collections.IEnumerable] -and -not ($rtVal -is [string])) {
+                foreach ($rt in $rtVal) { if ($rt) { [void]$sb.Append([string]$rt).Append(' ') } }
+            } else {
+                [void]$sb.Append([string]$rtVal).Append(' ')
             }
         }
     }
@@ -79,8 +82,11 @@ function Get-ItemSearchHaystack {
     if ($Item['tags'] -is [System.Collections.IDictionary]) {
         foreach ($tk in $Item['tags'].psbase.Keys) {
             [void]$sb.Append([string]$tk).Append(' ')
-            foreach ($tv in (Ensure-ArrayList $Item['tags'][$tk])) {
-                if ($tv) { [void]$sb.Append([string]$tv).Append(' ') }
+            $tvList = $Item['tags'][$tk]
+            if ($tvList -is [System.Collections.IEnumerable] -and -not ($tvList -is [string])) {
+                foreach ($tv in $tvList) { if ($tv) { [void]$sb.Append([string]$tv).Append(' ') } }
+            } elseif ($tvList) {
+                [void]$sb.Append([string]$tvList).Append(' ')
             }
         }
     }
@@ -123,20 +129,34 @@ function Get-ChannelFacetsFromItems {
         $HiddenKeys
     )
     $hiddenSet = @{}
-    foreach ($hk in (Ensure-ArrayList $HiddenKeys)) {
-        $hiddenSet[([string]$hk).ToLowerInvariant()] = $true
+    if ($null -ne $HiddenKeys -and $HiddenKeys -is [System.Collections.IEnumerable] -and -not ($HiddenKeys -is [string])) {
+        foreach ($hk in $HiddenKeys) {
+            if ($hk) { $hiddenSet[([string]$hk).ToLowerInvariant()] = $true }
+        }
     }
 
     $keyMap = @{}
+    $hasHidden = ($hiddenSet.Count -gt 0)
     foreach ($item in $Items) {
-        if (-not ($item['tags'] -is [System.Collections.IDictionary])) { continue }
-        foreach ($k in $item['tags'].psbase.Keys) {
+        $tagsObj = $item['tags']
+        if (-not ($tagsObj -is [System.Collections.IDictionary])) { continue }
+        foreach ($k in $tagsObj.psbase.Keys) {
             $ks = [string]$k
-            if ($hiddenSet.ContainsKey($ks.ToLowerInvariant())) { continue }
-            if (-not $keyMap.ContainsKey($ks)) { $keyMap[$ks] = @{} }
+            if ($hasHidden -and $hiddenSet.ContainsKey($ks.ToLowerInvariant())) { continue }
             $valMap = $keyMap[$ks]
-            foreach ($v in (Ensure-ArrayList $item['tags'][$k])) {
-                $vs = [string]$v
+            if ($null -eq $valMap) {
+                $valMap = @{}
+                $keyMap[$ks] = $valMap
+            }
+            $tVals = $tagsObj[$k]
+            if ($tVals -is [System.Collections.IEnumerable] -and -not ($tVals -is [string])) {
+                foreach ($v in $tVals) {
+                    $vs = [string]$v
+                    if ($valMap.ContainsKey($vs)) { $valMap[$vs] = [int]$valMap[$vs] + 1 }
+                    else { $valMap[$vs] = 1 }
+                }
+            } elseif ($null -ne $tVals) {
+                $vs = [string]$tVals
                 if ($valMap.ContainsKey($vs)) { $valMap[$vs] = [int]$valMap[$vs] + 1 }
                 else { $valMap[$vs] = 1 }
             }
@@ -145,24 +165,27 @@ function Get-ChannelFacetsFromItems {
 
     $orderMap = @{}
     $ordIdx = 0
-    foreach ($ok in (Ensure-ArrayList $TagOrder)) {
-        $okLow = ([string]$ok).ToLowerInvariant()
-        if (-not $orderMap.ContainsKey($okLow)) { $orderMap[$okLow] = $ordIdx }
-        $ordIdx++
+    if ($null -ne $TagOrder -and $TagOrder -is [System.Collections.IEnumerable] -and -not ($TagOrder -is [string])) {
+        foreach ($ok in $TagOrder) {
+            if ($ok) {
+                $okLow = ([string]$ok).ToLowerInvariant()
+                if (-not $orderMap.ContainsKey($okLow)) { $orderMap[$okLow] = $ordIdx }
+                $ordIdx++
+            }
+        }
     }
 
-    $allKeys = New-Object System.Collections.ArrayList
-    foreach ($k in $keyMap.psbase.Keys) { [void]$allKeys.Add([string]$k) }
-
-    $keyCount = $allKeys.Count
+    $keyCount = $keyMap.Count
     $keySortArr = New-Object string[] $keyCount
     $keyArr = New-Object string[] $keyCount
-    for ($i = 0; $i -lt $keyCount; $i++) {
-        $kStr = [string]$allKeys[$i]
+    $ki = 0
+    foreach ($k in $keyMap.psbase.Keys) {
+        $kStr = [string]$k
         $kLow = $kStr.ToLowerInvariant()
         $ordPrefix = if ($orderMap.ContainsKey($kLow)) { ([int]$orderMap[$kLow]).ToString('000000') } else { '999999' }
-        $keySortArr[$i] = "${ordPrefix}|${kLow}"
-        $keyArr[$i] = $kStr
+        $keySortArr[$ki] = "${ordPrefix}|${kLow}"
+        $keyArr[$ki] = $kStr
+        $ki++
     }
     if ($keyCount -gt 1) {
         [Array]::Sort($keySortArr, $keyArr, [System.StringComparer]::Ordinal)
@@ -185,7 +208,7 @@ function Get-ChannelFacetsFromItems {
         if ($vCount -gt 1) {
             [Array]::Sort($vSortKeys, $vEntries, [System.StringComparer]::Ordinal)
         }
-        $vList = New-Object System.Collections.ArrayList
+        $vList = New-Object System.Collections.ArrayList($vCount)
         foreach ($ve in $vEntries) { [void]$vList.Add($ve) }
         [void]$facets.Add(@{ key = $kStr; values = $vList })
     }
@@ -194,6 +217,7 @@ function Get-ChannelFacetsFromItems {
 
 function Invoke-QueryCatalogItems {
     param($Ctx, $Params)
+    $swQTotal = [System.Diagnostics.Stopwatch]::StartNew()
     Ensure-CatalogConnected -Ctx $Ctx | Out-Null
     Sync-CatalogStore -Ctx $Ctx | Out-Null
 
@@ -254,21 +278,26 @@ function Invoke-QueryCatalogItems {
     }
 
     # Load only the required channel(s) and search-text shard(s)
+    $swLoad = [System.Diagnostics.Stopwatch]::StartNew()
     if ($channelId) {
         Ensure-ChannelLoaded -Ctx $Ctx -ChannelId $channelId
         if ($rawQuery) { Ensure-SearchTextLoaded -Ctx $Ctx -ChannelId $channelId }
     } else {
         Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText ([bool]($rawQuery.Length -gt 0))
     }
+    $swLoad.Stop()
 
     $groupAllowedChannels = $null
     if ($groupId) {
         $groupAllowedChannels = @{}
         foreach ($ch in $Ctx.State['channels'].psbase.Values) {
-            foreach ($gid in (Ensure-ArrayList $ch['groupIds'])) {
-                if ([string]$gid -eq $groupId) {
-                    $groupAllowedChannels[[string]$ch['id']] = $true
-                    break
+            $gids = $ch['groupIds']
+            if ($gids -is [System.Collections.IEnumerable] -and -not ($gids -is [string])) {
+                foreach ($gid in $gids) {
+                    if ([string]$gid -eq $groupId) {
+                        $groupAllowedChannels[[string]$ch['id']] = $true
+                        break
+                    }
                 }
             }
         }
@@ -303,8 +332,14 @@ function Invoke-QueryCatalogItems {
         $modes = if ($Params['tagMatchMode'] -is [System.Collections.IDictionary]) { $Params['tagMatchMode'] } else { @{} }
         foreach ($fk in $Params['tagFilters'].psbase.Keys) {
             $vals = New-Object System.Collections.ArrayList
-            foreach ($fv in (Ensure-ArrayList $Params['tagFilters'][$fk])) {
-                $cv = ([string]$fv).ToLowerInvariant()
+            $rawFvs = $Params['tagFilters'][$fk]
+            if ($rawFvs -is [System.Collections.IEnumerable] -and -not ($rawFvs -is [string])) {
+                foreach ($fv in $rawFvs) {
+                    $cv = ([string]$fv).ToLowerInvariant()
+                    if ($cv) { [void]$vals.Add($cv) }
+                }
+            } elseif ($rawFvs) {
+                $cv = ([string]$rawFvs).ToLowerInvariant()
                 if ($cv) { [void]$vals.Add($cv) }
             }
             if ($vals.Count -gt 0) {
@@ -314,8 +349,12 @@ function Invoke-QueryCatalogItems {
         }
     }
 
+    $swFilter = [System.Diagnostics.Stopwatch]::StartNew()
     $channelAllItems = New-Object System.Collections.ArrayList
     $matched = New-Object System.Collections.ArrayList
+    $hasTagFilters = ($activeTagFilters.Count -gt 0)
+    $hasQueryTerms = ($termVariantGroups.Count -gt 0)
+    $hasQuickFilters = ($onlyFlagged -or $onlyBroken -or $onlyNeedsThumb -or $onlyNeedsCls)
 
     foreach ($item in $Ctx.State['items'].psbase.Values) {
         $itCh = [string]$item['channelId']
@@ -323,23 +362,28 @@ function Invoke-QueryCatalogItems {
         if ($null -ne $groupAllowedChannels -and -not $groupAllowedChannels.ContainsKey($itCh)) { continue }
         if ($channelId) { [void]$channelAllItems.Add($item) }
 
-        if ($onlyFlagged -and -not [bool]$item['isFlagged']) { continue }
-        if ($onlyBroken -and [string]$item['status'] -ne 'broken_path') { continue }
-        if ($onlyNeedsThumb -and $null -ne $item['thumbnailId'] -and -not [bool]$item['thumbnailNeedsReview']) { continue }
-        if ($onlyNeedsCls) {
-            $m = $item['metadata']
-            if (-not ($m -is [System.Collections.IDictionary]) -or -not [bool]$m['needsClassification']) { continue }
+        if ($hasQuickFilters) {
+            if ($onlyFlagged -and -not [bool]$item['isFlagged']) { continue }
+            if ($onlyBroken -and [string]$item['status'] -ne 'broken_path') { continue }
+            if ($onlyNeedsThumb -and $null -ne $item['thumbnailId'] -and -not [bool]$item['thumbnailNeedsReview']) { continue }
+            if ($onlyNeedsCls) {
+                $m = $item['metadata']
+                if (-not ($m -is [System.Collections.IDictionary]) -or -not [bool]$m['needsClassification']) { continue }
+            }
         }
 
-        if ($activeTagFilters.Count -gt 0) {
+        if ($hasTagFilters) {
             $itTags = $item['tags']
             $passesTags = $true
             foreach ($tf in $activeTagFilters) {
                 $tk = [string]$tf['key']
                 $itemValSet = @{}
                 if (($itTags -is [System.Collections.IDictionary]) -and $itTags.ContainsKey($tk)) {
-                    foreach ($iv in (Ensure-ArrayList $itTags[$tk])) {
-                        $itemValSet[([string]$iv).ToLowerInvariant()] = $true
+                    $rawIvs = $itTags[$tk]
+                    if ($rawIvs -is [System.Collections.IEnumerable] -and -not ($rawIvs -is [string])) {
+                        foreach ($iv in $rawIvs) { $itemValSet[([string]$iv).ToLowerInvariant()] = $true }
+                    } elseif ($null -ne $rawIvs) {
+                        $itemValSet[([string]$rawIvs).ToLowerInvariant()] = $true
                     }
                 }
                 if ($tf['mode'] -eq 'AND') {
@@ -358,7 +402,7 @@ function Invoke-QueryCatalogItems {
             if (-not $passesTags) { continue }
         }
 
-        if ($termVariantGroups.Count -gt 0) {
+        if ($hasQueryTerms) {
             $hay = Get-ItemSearchHaystack -Ctx $Ctx -Item $item
             $allTermsHit = $true
             foreach ($vGroup in $termVariantGroups) {
@@ -373,22 +417,33 @@ function Invoke-QueryCatalogItems {
 
         [void]$matched.Add($item)
     }
+    $swFilter.Stop()
 
     # Fast .NET parallel-key array sort
+    $swSort = [System.Diagnostics.Stopwatch]::StartNew()
     $totalMatched = $matched.Count
     $sortedItems = New-Object object[] $totalMatched
     if ($totalMatched -gt 0) {
         $sortKeys = New-Object string[] $totalMatched
-        for ($i = 0; $i -lt $totalMatched; $i++) {
-            $it = $matched[$i]
-            $sortedItems[$i] = $it
-            $sortKeys[$i] = Get-ItemSortKey -Item $it -SortBy $sortBy
+        if ($sortBy -eq 'name') {
+            for ($i = 0; $i -lt $totalMatched; $i++) {
+                $it = $matched[$i]
+                $sortedItems[$i] = $it
+                $sortKeys[$i] = ([string]$it['displayName']).ToLowerInvariant()
+            }
+        } else {
+            for ($i = 0; $i -lt $totalMatched; $i++) {
+                $it = $matched[$i]
+                $sortedItems[$i] = $it
+                $sortKeys[$i] = Get-ItemSortKey -Item $it -SortBy $sortBy
+            }
         }
         if ($totalMatched -gt 1) {
             [Array]::Sort($sortKeys, $sortedItems, [System.StringComparer]::Ordinal)
             if ($sortDir -eq 'desc') { [Array]::Reverse($sortedItems) }
         }
     }
+    $swSort.Stop()
 
     $pageItems = New-Object System.Collections.ArrayList
     $commentsOut = @{}
@@ -414,11 +469,12 @@ function Invoke-QueryCatalogItems {
     }
 
     if ($includeMatchedIds) {
-        $idsList = New-Object System.Collections.ArrayList
+        $idsList = New-Object System.Collections.ArrayList($totalMatched)
         for ($i = 0; $i -lt $totalMatched; $i++) { [void]$idsList.Add([string]$sortedItems[$i]['id']) }
         $resp['matchedIds'] = $idsList
     }
 
+    $swFacets = [System.Diagnostics.Stopwatch]::StartNew()
     if ($includeFacets) {
         $chObj = if ($channelId -and $Ctx.State['channels'].ContainsKey($channelId)) { $Ctx.State['channels'][$channelId] } else { $null }
         $tagOrder = if ($null -ne $chObj) { $chObj['tagOrder'] } else { $null }
@@ -431,8 +487,15 @@ function Invoke-QueryCatalogItems {
         $kcCounts = @{}
         foreach ($it in $matched) {
             if (($it['tags'] -is [System.Collections.IDictionary]) -and $it['tags'].ContainsKey($keyCardKey)) {
-                foreach ($v in (Ensure-ArrayList $it['tags'][$keyCardKey])) {
-                    $vs = [string]$v
+                $kVals = $it['tags'][$keyCardKey]
+                if ($kVals -is [System.Collections.IEnumerable] -and -not ($kVals -is [string])) {
+                    foreach ($v in $kVals) {
+                        $vs = [string]$v
+                        if ($kcCounts.ContainsKey($vs)) { $kcCounts[$vs] = [int]$kcCounts[$vs] + 1 }
+                        else { $kcCounts[$vs] = 1 }
+                    }
+                } elseif ($null -ne $kVals) {
+                    $vs = [string]$kVals
                     if ($kcCounts.ContainsKey($vs)) { $kcCounts[$vs] = [int]$kcCounts[$vs] + 1 }
                     else { $kcCounts[$vs] = 1 }
                 }
@@ -448,9 +511,17 @@ function Invoke-QueryCatalogItems {
             $ki++
         }
         if ($kcN -gt 1) { [Array]::Sort($kcSort, $kcArr, [System.StringComparer]::Ordinal) }
-        $kcList = New-Object System.Collections.ArrayList
+        $kcList = New-Object System.Collections.ArrayList($kcN)
         foreach ($kce in $kcArr) { [void]$kcList.Add($kce) }
         $resp['keyCardStats'] = $kcList
+    }
+    $swFacets.Stop()
+    $swQTotal.Stop()
+
+    if ($swQTotal.ElapsedMilliseconds -ge 100 -and (Get-Command Write-StartupLog -ErrorAction SilentlyContinue)) {
+        try {
+            Write-StartupLog "[PERF] Query ch=$channelId matched=$totalMatched loadMs=$($swLoad.ElapsedMilliseconds) filterMs=$($swFilter.ElapsedMilliseconds) sortMs=$($swSort.ElapsedMilliseconds) facetMs=$($swFacets.ElapsedMilliseconds) totalMs=$($swQTotal.ElapsedMilliseconds)"
+        } catch {}
     }
 
     return $resp

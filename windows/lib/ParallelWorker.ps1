@@ -7,7 +7,7 @@ function Get-IndexingWorkerCount {
     if ($cores -lt 2) { return 1 }
     $target = $cores - 2
     if ($target -lt 2) { $target = 2 }
-    if ($target -gt 8) { $target = 8 }
+    if ($target -gt 12) { $target = 12 }
     return $target
 }
 
@@ -43,15 +43,24 @@ function Get-OrCreateSharedParserCaches {
 
     if ($null -eq $existing) {
         $existing = @{
-            dirFiles     = (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, object]')
-            ancestorDbs  = (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, object]')
-            metadataDbs  = (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, object]')
-            createdTicks = $nowTicks
+            dirFiles        = (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, object]')
+            ancestorDbs     = (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, object]')
+            metadataDbs     = (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, object]')
+            writtenThumbIds = (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, bool]')
+            createdTicks    = $nowTicks
         }
         if ($Ctx -is [System.Collections.IDictionary]) {
             $Ctx['SharedParserCaches'] = $existing
+            $Ctx['WrittenThumbIds'] = $existing['writtenThumbIds']
         }
         return $existing
+    }
+
+    if (-not $existing.ContainsKey('writtenThumbIds') -or $null -eq $existing['writtenThumbIds']) {
+        $existing['writtenThumbIds'] = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, bool]'
+    }
+    if ($Ctx -is [System.Collections.IDictionary]) {
+        $Ctx['WrittenThumbIds'] = $existing['writtenThumbIds']
     }
 
     if ($ResetDirCaches -or (($nowTicks - [long]$existing['createdTicks']) -gt $ttlTicks)) {
@@ -72,6 +81,161 @@ function Close-WorkerPool {
     }
 }
 
+function Build-IndexedItemPair {
+    param(
+        $Task,
+        $ExtInfo,
+        [long]$FileSize,
+        [string]$FileModifiedAt,
+        $BuildOpts
+    )
+    $fp = [string]$Task['filePath']
+    $segs = @($Task['relSegments'])
+    $ext = [string]$Task['fileExtension']
+    $disp = [string]$Task['displayName']
+    $existing = $Task['existing']
+    $allowSib = [bool]$Task['allowSibling']
+
+    $channelId = [string]$BuildOpts['channelId']
+    $mode = [string]$BuildOpts['folderTagMode']
+    $depthMap = $BuildOpts['depthMap']
+    $staticTags = $BuildOpts['staticTags']
+    $now = [string]$BuildOpts['now']
+    $catPath = [string]$BuildOpts['catalogPath']
+    $hasStatic = ($staticTags -is [System.Collections.IDictionary] -and $staticTags.Count -gt 0)
+
+    $folderTags = @{}
+    $subSegs = if ($segs.Count -gt 1) { $segs[1..($segs.Count - 1)] } else { $segs }
+    if ($mode -eq 'folder_key' -and $subSegs.Count -gt 0) {
+        $folderTags['Folder'] = $subSegs
+    } elseif ($mode -eq 'depth_map' -and $subSegs.Count -gt 0) {
+        $dmCount = if ($null -ne $depthMap) { $depthMap.Count } else { 0 }
+        for ($dIdx = 0; $dIdx -lt $subSegs.Count; $dIdx++) {
+            $k = if ($dIdx -lt $dmCount -and -not [string]::IsNullOrWhiteSpace([string]$depthMap[$dIdx])) { ([string]$depthMap[$dIdx]).Trim() } else { 'Folder' }
+            if (-not $folderTags.ContainsKey($k)) { $folderTags[$k] = New-Object System.Collections.ArrayList }
+            [void]$folderTags[$k].Add($subSegs[$dIdx])
+        }
+    }
+
+    $freshAuto = @{}
+    foreach ($srcMap in @($folderTags, $ExtInfo['autoTags'])) {
+        if ($srcMap -is [System.Collections.IDictionary]) {
+            foreach ($k in $srcMap.psbase.Keys) {
+                if (-not $freshAuto.ContainsKey($k)) { $freshAuto[$k] = New-Object System.Collections.ArrayList }
+                $srcVals = $srcMap[$k]
+                if ($srcVals -is [System.Collections.IEnumerable] -and -not ($srcVals -is [string])) {
+                    foreach ($v in $srcVals) { [void]$freshAuto[$k].Add($v) }
+                } elseif ($null -ne $srcVals) {
+                    [void]$freshAuto[$k].Add($srcVals)
+                }
+            }
+        }
+    }
+    $freshAuto = Normalize-TagMap $freshAuto
+
+    $isUpdate = ($null -ne $existing)
+    if ($isUpdate) {
+        $manualBase = @{}
+        foreach ($srcMap in @($existing['tags'], $staticTags)) {
+            if ($srcMap -is [System.Collections.IDictionary]) {
+                foreach ($k in $srcMap.psbase.Keys) {
+                    if (-not $manualBase.ContainsKey($k)) { $manualBase[$k] = New-Object System.Collections.ArrayList }
+                    $sv = $srcMap[$k]
+                    if ($sv -is [System.Collections.IEnumerable] -and -not ($sv -is [string])) {
+                        foreach ($v in $sv) { [void]$manualBase[$k].Add($v) }
+                    } elseif ($null -ne $sv) {
+                        [void]$manualBase[$k].Add($sv)
+                    }
+                }
+            }
+        }
+        $mergeRes = Merge-AutoTagsWithSuppression -ExistingTags (Normalize-TagMap $manualBase) -ExistingAutoApplied $existing['autoAppliedTags'] -SuppressedAutoTags $existing['suppressedAutoTags'] -NewAutoTags $freshAuto
+        $mergedMeta = @{}
+        if ($existing['metadata'] -is [System.Collections.IDictionary]) {
+            foreach ($mk in $existing['metadata'].psbase.Keys) { $mergedMeta[$mk] = $existing['metadata'][$mk] }
+        }
+        if ($ExtInfo['metadata'] -is [System.Collections.IDictionary]) {
+            foreach ($mk in $ExtInfo['metadata'].psbase.Keys) { $mergedMeta[$mk] = $ExtInfo['metadata'][$mk] }
+        }
+        $isCustom = ([string]$existing['thumbnailSource'] -eq 'custom')
+        $hydratedItem = @{
+            id                   = $existing['id']
+            channelId            = $channelId
+            displayName          = $existing['displayName']
+            filePath             = $fp
+            fileExtension        = $ext
+            fileSize             = $FileSize
+            fileModifiedAt       = $FileModifiedAt
+            itemType             = 'file'
+            thumbnailId          = $(if ($isCustom) { $existing['thumbnailId'] } elseif ($ExtInfo['thumbId']) { $ExtInfo['thumbId'] } else { $existing['thumbnailId'] })
+            thumbnailSource      = $(if ($isCustom) { 'custom' } else { $ExtInfo['thumbSource'] })
+            thumbnailNeedsReview = $(if ($isCustom) { $false } else { [bool]$ExtInfo['needsReview'] })
+            status               = 'valid'
+            isFlagged            = [bool]$existing['isFlagged']
+            tags                 = $mergeRes['mergedTags']
+            autoAppliedTags      = $mergeRes['appliedAutoTags']
+            suppressedAutoTags   = $existing['suppressedAutoTags']
+            metadata             = $mergedMeta
+            createdAt            = $existing['createdAt']
+            updatedAt            = $now
+        }
+    } else {
+        # Brand-new item fast-path: skip Merge-AutoTagsWithSuppression when there are no static tags
+        if (-not $hasStatic) {
+            $finalTags = $freshAuto
+            $finalAutoApplied = $freshAuto
+        } else {
+            $mergeRes = Merge-AutoTagsWithSuppression -ExistingTags $staticTags -ExistingAutoApplied $null -SuppressedAutoTags $null -NewAutoTags $freshAuto
+            $finalTags = $mergeRes['mergedTags']
+            $finalAutoApplied = $mergeRes['appliedAutoTags']
+        }
+        $hydratedItem = @{
+            id                   = [Guid]::NewGuid().ToString()
+            channelId            = $channelId
+            displayName          = $disp
+            filePath             = $fp
+            fileExtension        = $ext
+            fileSize             = $FileSize
+            fileModifiedAt       = $FileModifiedAt
+            itemType             = 'file'
+            thumbnailId          = $ExtInfo['thumbId']
+            thumbnailSource      = $ExtInfo['thumbSource']
+            thumbnailNeedsReview = [bool]$ExtInfo['needsReview']
+            status               = 'valid'
+            isFlagged            = $false
+            tags                 = $finalTags
+            autoAppliedTags      = $finalAutoApplied
+            metadata             = $ExtInfo['metadata']
+            createdAt            = $now
+            updatedAt            = $now
+        }
+    }
+
+    # Build dehydrated copy (with @lib/ tokens) in parallel on this worker
+    $dehydratedItem = Copy-ShallowDict $hydratedItem
+    if ($catPath) {
+        $dehydratedItem['filePath'] = ConvertTo-DehydratedPath -RawPath $fp -CatalogPath $catPath -AllowSibling $allowSib
+        if ($hydratedItem['metadata'] -is [System.Collections.IDictionary]) {
+            $hm = $hydratedItem['metadata']
+            $hasSp = [bool]$hm['sidecarPath']
+            $hasSpp = [bool]$hm['sidecarPdfPath']
+            $hasEt = $hm.ContainsKey('extractedText')
+            if ($hasSp -or $hasSpp -or $hasEt) {
+                $dm = Copy-ShallowDict $hm
+                if ($hasSp) { $dm['sidecarPath'] = ConvertTo-DehydratedPath -RawPath ([string]$dm['sidecarPath']) -CatalogPath $catPath -AllowSibling $allowSib }
+                if ($hasSpp) { $dm['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$dm['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $allowSib }
+                $dehydratedItem['metadata'] = $dm
+            }
+        }
+    }
+
+    return @{
+        hydratedItem   = $hydratedItem
+        dehydratedItem = $dehydratedItem
+        isUpdate       = $isUpdate
+    }
+}
+
 $script:ParallelAssetWorkerBlock = {
     param(
         [string]$_W_LibDir,
@@ -84,7 +248,8 @@ $script:ParallelAssetWorkerBlock = {
         [bool]$_W_SkipThumb,
         [bool]$_W_RunOcr,
         [bool]$_W_FastRetag,
-        $_W_SharedCaches
+        $_W_SharedCaches,
+        $_W_BuildOpts
     )
     $ErrorActionPreference = 'Stop'
 
@@ -96,6 +261,7 @@ $script:ParallelAssetWorkerBlock = {
         . ([System.IO.Path]::Combine($_W_LibDir, 'AecTaxonomy.ps1'))
         . ([System.IO.Path]::Combine($_W_LibDir, 'AecParsers.ps1'))
         . ([System.IO.Path]::Combine($_W_LibDir, 'PatAndFormats.ps1'))
+        . ([System.IO.Path]::Combine($_W_LibDir, 'ParallelWorker.ps1'))
 
         function global:Invoke-UCLWorkerBatch {
             param(
@@ -107,7 +273,8 @@ $script:ParallelAssetWorkerBlock = {
                 $WorkerCompiledTax,
                 [bool]$SkipThumbnail,
                 [bool]$RunOcr,
-                [bool]$FastRetag
+                [bool]$FastRetag,
+                $BuildOpts
             )
             $task = $null
             while ($Queue.TryDequeue([ref]$task)) {
@@ -141,7 +308,9 @@ $script:ParallelAssetWorkerBlock = {
                     }
 
                     $fi = New-Object System.IO.FileInfo($fp)
-                    $baseSigPrefix = "$($fi.Length):$($fi.LastWriteTimeUtc.ToString('o'))"
+                    $fiSize = [long]$fi.Length
+                    $fiMod = $fi.LastWriteTimeUtc.ToString('o')
+                    $baseSigPrefix = "${fiSize}:${fiMod}"
 
                     # Fast re-tag path: if file + sidecar DB + type catalog are unchanged and OCR isn't needed,
                     # skip re-parsing huge .rvt/.rfa binaries and re-run pure in-memory compiled taxonomy!
@@ -217,8 +386,8 @@ $script:ParallelAssetWorkerBlock = {
                                         ok             = $true
                                         fileExists     = $true
                                         fastPath       = $true
-                                        fileSize       = $fi.Length
-                                        fileModifiedAt = $fi.LastWriteTimeUtc.ToString('o')
+                                        fileSize       = $fiSize
+                                        fileModifiedAt = $fiMod
                                         metadata       = $mClone
                                         autoTags       = $autoTags
                                     })
@@ -230,19 +399,38 @@ $script:ParallelAssetWorkerBlock = {
 
                     if (-not $didFastRetag) {
                         $extInfo = Get-AssetMetadataAndThumb -Ctx $WorkerCtx -FilePath $fp -Profile $Profile -Taxonomy $WorkerTax -FolderSegments $segs -RunOcr $RunOcr -ExistingMeta $exMeta -SkipThumbnail $SkipThumbnail -CompiledTaxonomy $WorkerCompiledTax
-                        $OutBag.Add(@{
-                            index          = $idx
-                            ok             = $true
-                            fileExists     = $true
-                            fastPath       = $false
-                            fileSize       = $fi.Length
-                            fileModifiedAt = $fi.LastWriteTimeUtc.ToString('o')
-                            metadata       = $extInfo['metadata']
-                            autoTags       = $extInfo['autoTags']
-                            thumbId        = $extInfo['thumbId']
-                            thumbSource    = $extInfo['thumbSource']
-                            needsReview    = $extInfo['needsReview']
-                        })
+                        if ($null -ne $BuildOpts) {
+                            $built = Build-IndexedItemPair -Task $task -ExtInfo $extInfo -FileSize $fiSize -FileModifiedAt $fiMod -BuildOpts $BuildOpts
+                            $OutBag.Add(@{
+                                index          = $idx
+                                ok             = $true
+                                fileExists     = $true
+                                fastPath       = $false
+                                hydratedItem   = $built['hydratedItem']
+                                dehydratedItem = $built['dehydratedItem']
+                                isUpdate       = $built['isUpdate']
+                                parseMs        = [long]$extInfo['parseMs']
+                                thumbMs        = [long]$extInfo['thumbMs']
+                                taxMs          = [long]$extInfo['taxMs']
+                            })
+                        } else {
+                            $OutBag.Add(@{
+                                index          = $idx
+                                ok             = $true
+                                fileExists     = $true
+                                fastPath       = $false
+                                fileSize       = $fiSize
+                                fileModifiedAt = $fiMod
+                                metadata       = $extInfo['metadata']
+                                autoTags       = $extInfo['autoTags']
+                                thumbId        = $extInfo['thumbId']
+                                thumbSource    = $extInfo['thumbSource']
+                                needsReview    = $extInfo['needsReview']
+                                parseMs        = [long]$extInfo['parseMs']
+                                thumbMs        = [long]$extInfo['thumbMs']
+                                taxMs          = [long]$extInfo['taxMs']
+                            })
+                        }
                     }
                 } catch {
                     $OutBag.Add(@{
@@ -268,7 +456,7 @@ $script:ParallelAssetWorkerBlock = {
         $global:UCL_WorkerTaxKey = $_W_TaxKey
     }
 
-    Invoke-UCLWorkerBatch -Queue $_W_Queue -OutBag $_W_OutBag -WorkerCtx $_W_WorkerCtx -Profile $_W_Profile -WorkerTax $global:UCL_WorkerTax -WorkerCompiledTax $global:UCL_WorkerCompiledTax -SkipThumbnail $_W_SkipThumb -RunOcr $_W_RunOcr -FastRetag $_W_FastRetag
+    Invoke-UCLWorkerBatch -Queue $_W_Queue -OutBag $_W_OutBag -WorkerCtx $_W_WorkerCtx -Profile $_W_Profile -WorkerTax $global:UCL_WorkerTax -WorkerCompiledTax $global:UCL_WorkerCompiledTax -SkipThumbnail $_W_SkipThumb -RunOcr $_W_RunOcr -FastRetag $_W_FastRetag -BuildOpts $_W_BuildOpts
 }
 
 function Invoke-ParallelAssetExtraction {
@@ -281,7 +469,8 @@ function Invoke-ParallelAssetExtraction {
         [bool]$SkipThumbnail = $false,
         [bool]$RunOcr = $false,
         [bool]$FastRetag = $false,
-        [scriptblock]$OnHeartbeat = $null
+        [scriptblock]$OnHeartbeat = $null,
+        $BuildOptions = $null
     )
     $resultsByIdx = @{}
     if ($null -eq $WorkItems -or $WorkItems.Count -eq 0) { return $resultsByIdx }
@@ -336,18 +525,38 @@ function Invoke-ParallelAssetExtraction {
                     continue
                 }
                 $fi = New-Object System.IO.FileInfo($fp)
+                $fiSize = [long]$fi.Length
+                $fiMod = $fi.LastWriteTimeUtc.ToString('o')
                 $extInfo = Get-AssetMetadataAndThumb -Ctx $Ctx -FilePath $fp -Profile $Profile -Taxonomy $Taxonomy -FolderSegments $segs -RunOcr $RunOcr -ExistingMeta $exMeta -SkipThumbnail $SkipThumbnail -CompiledTaxonomy $compTax
-                $resultsByIdx[$idx] = @{
-                    index          = $idx
-                    ok             = $true
-                    fileExists     = $true
-                    fileSize       = $fi.Length
-                    fileModifiedAt = $fi.LastWriteTimeUtc.ToString('o')
-                    metadata       = $extInfo['metadata']
-                    autoTags       = $extInfo['autoTags']
-                    thumbId        = $extInfo['thumbId']
-                    thumbSource    = $extInfo['thumbSource']
-                    needsReview    = $extInfo['needsReview']
+                if ($null -ne $BuildOptions) {
+                    $built = Build-IndexedItemPair -Task $t -ExtInfo $extInfo -FileSize $fiSize -FileModifiedAt $fiMod -BuildOpts $BuildOptions
+                    $resultsByIdx[$idx] = @{
+                        index          = $idx
+                        ok             = $true
+                        fileExists     = $true
+                        hydratedItem   = $built['hydratedItem']
+                        dehydratedItem = $built['dehydratedItem']
+                        isUpdate       = $built['isUpdate']
+                        parseMs        = [long]$extInfo['parseMs']
+                        thumbMs        = [long]$extInfo['thumbMs']
+                        taxMs          = [long]$extInfo['taxMs']
+                    }
+                } else {
+                    $resultsByIdx[$idx] = @{
+                        index          = $idx
+                        ok             = $true
+                        fileExists     = $true
+                        fileSize       = $fiSize
+                        fileModifiedAt = $fiMod
+                        metadata       = $extInfo['metadata']
+                        autoTags       = $extInfo['autoTags']
+                        thumbId        = $extInfo['thumbId']
+                        thumbSource    = $extInfo['thumbSource']
+                        needsReview    = $extInfo['needsReview']
+                        parseMs        = [long]$extInfo['parseMs']
+                        thumbMs        = [long]$extInfo['thumbMs']
+                        taxMs          = [long]$extInfo['taxMs']
+                    }
                 }
             } catch {
                 $resultsByIdx[$idx] = @{ index = $idx; ok = $false; error = "Failed processing ${fp}: $($_.Exception.Message)" }
@@ -364,11 +573,12 @@ function Invoke-ParallelAssetExtraction {
     foreach ($w in $WorkItems) { $queue.Enqueue($w) }
 
     $workerCtx = @{
-        Connected   = [bool]$Ctx.Connected
-        CatalogPath = $Ctx.CatalogPath
-        ReadOnly    = [bool]$Ctx.ReadOnly
-        AppRoot     = $Ctx.AppRoot
-        Config      = @{ localCacheDir = [string]$Ctx.Config['localCacheDir'] }
+        Connected       = [bool]$Ctx.Connected
+        CatalogPath     = $Ctx.CatalogPath
+        ReadOnly        = [bool]$Ctx.ReadOnly
+        AppRoot         = $Ctx.AppRoot
+        Config          = @{ localCacheDir = [string]$Ctx.Config['localCacheDir'] }
+        WrittenThumbIds = $sharedCaches['writtenThumbIds']
     }
 
     # Cache serialized taxonomy JSON on Ctx so we don't re-serialize on every batch
@@ -400,6 +610,7 @@ function Invoke-ParallelAssetExtraction {
         [void]$ps.AddArgument($RunOcr)
         [void]$ps.AddArgument($FastRetag)
         [void]$ps.AddArgument($sharedCaches)
+        [void]$ps.AddArgument($BuildOptions)
         $async = $ps.BeginInvoke()
         [void]$jobs.Add(@{ ps = $ps; async = $async })
     }

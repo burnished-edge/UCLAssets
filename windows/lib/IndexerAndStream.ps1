@@ -235,33 +235,51 @@ function Invoke-IndexPathsIntoChannel {
         $exMeta = if ($null -ne $existing) { $existing['metadata'] } else { $null }
         $segs = @($cand['relSegments'])
 
+        $allowSib = $false
+        if ($null -ne $existing) {
+            $exId = [string]$existing['id']
+            if ($exId -and $Ctx.RawState['items'].ContainsKey($exId)) {
+                $exRawFp = [string]$Ctx.RawState['items'][$exId]['filePath']
+                if ((Test-IsPortableToken $exRawFp) -and $exRawFp.Contains('..')) { $allowSib = $true }
+            }
+        }
+
         [void]$workItems.Add(@{
             index         = $ci
             filePath      = $fp
             relSegments   = $segs
             existingMeta  = $exMeta
+            existing      = $existing
+            allowSibling  = $allowSib
             displayName   = $disp
             fileExtension = $ext
         })
         $workMetaByIdx[$ci] = @{
-            fp       = $fp
-            norm     = $norm
-            segs     = $segs
-            ext      = $ext
-            disp     = $disp
-            existing = $existing
+            fp   = $fp
+            norm = $norm
         }
+    }
+
+    $now = [DateTime]::UtcNow.ToString('o')
+    $buildOpts = @{
+        channelId     = $channelId
+        folderTagMode = $mode
+        depthMap      = $depthMap
+        staticTags    = $staticTags
+        now           = $now
+        catalogPath   = [string]$Ctx.CatalogPath
     }
 
     $swTotal = [System.Diagnostics.Stopwatch]::StartNew()
     $swExtract = [System.Diagnostics.Stopwatch]::StartNew()
-    $extractedMap = Invoke-ParallelAssetExtraction -Ctx $Ctx -WorkItems $workItems -Profile $chProfile -Taxonomy $activeTax -CompiledTaxonomy $compiledTax -SkipThumbnail $false -RunOcr $false -FastRetag $false -OnHeartbeat $OnHeartbeat
+    $extractedMap = Invoke-ParallelAssetExtraction -Ctx $Ctx -WorkItems $workItems -Profile $chProfile -Taxonomy $activeTax -CompiledTaxonomy $compiledTax -SkipThumbnail $false -RunOcr $false -FastRetag $false -OnHeartbeat $OnHeartbeat -BuildOptions $buildOpts
     $swExtract.Stop()
 
     $swMerge = [System.Diagnostics.Stopwatch]::StartNew()
-    $toUpsert = New-Object System.Collections.ArrayList
+    $hydratedToUpsert = New-Object System.Collections.ArrayList($workItems.Count)
+    $dehydratedToUpsert = New-Object System.Collections.ArrayList($workItems.Count)
     $added = 0; $updated = 0
-    $now = [DateTime]::UtcNow.ToString('o')
+    [long]$sumParseMs = 0; [long]$sumThumbMs = 0; [long]$sumTaxMs = 0
 
     foreach ($w in $workItems) {
         $idx = [int]$w['index']
@@ -272,114 +290,44 @@ function Invoke-IndexPathsIntoChannel {
             [void]$errors.Add($errMsg)
             continue
         }
-
-        $fp = [string]$wm['fp']
-        $norm = [string]$wm['norm']
-        $segs = @($wm['segs'])
-        $ext = [string]$wm['ext']
-        $disp = [string]$wm['disp']
-        $existing = $wm['existing']
-
-        $folderTags = @{}
-        $subSegs = if ($segs.Count -gt 1) { $segs[1..($segs.Count - 1)] } else { $segs }
-        if ($mode -eq 'folder_key' -and $subSegs.Count -gt 0) {
-            $folderTags['Folder'] = $subSegs
-        } elseif ($mode -eq 'depth_map' -and $subSegs.Count -gt 0) {
-            for ($dIdx = 0; $dIdx -lt $subSegs.Count; $dIdx++) {
-                $k = if ($dIdx -lt $depthMap.Count -and -not [string]::IsNullOrWhiteSpace([string]$depthMap[$dIdx])) { ([string]$depthMap[$dIdx]).Trim() } else { 'Folder' }
-                if (-not $folderTags.ContainsKey($k)) { $folderTags[$k] = New-Object System.Collections.ArrayList }
-                [void]$folderTags[$k].Add($subSegs[$dIdx])
-            }
-        }
-
-        $freshAuto = @{}
-        foreach ($srcMap in @($folderTags, $res['autoTags'])) {
-            if ($srcMap -is [System.Collections.IDictionary]) {
-                foreach ($k in $srcMap.psbase.Keys) {
-                    if (-not $freshAuto.ContainsKey($k)) { $freshAuto[$k] = New-Object System.Collections.ArrayList }
-                    foreach ($v in (Ensure-ArrayList $srcMap[$k])) { [void]$freshAuto[$k].Add($v) }
-                }
-            }
-        }
-        $freshAuto = Normalize-TagMap $freshAuto
-
-        if ($null -ne $existing) {
-            $manualBase = @{}
-            foreach ($srcMap in @($existing['tags'], $staticTags)) {
-                if ($srcMap -is [System.Collections.IDictionary]) {
-                    foreach ($k in $srcMap.psbase.Keys) {
-                        if (-not $manualBase.ContainsKey($k)) { $manualBase[$k] = New-Object System.Collections.ArrayList }
-                        foreach ($v in (Ensure-ArrayList $srcMap[$k])) { [void]$manualBase[$k].Add($v) }
-                    }
-                }
-            }
-            $mergeRes = Merge-AutoTagsWithSuppression -ExistingTags (Normalize-TagMap $manualBase) -ExistingAutoApplied $existing['autoAppliedTags'] -SuppressedAutoTags $existing['suppressedAutoTags'] -NewAutoTags $freshAuto
-            $mergedMeta = @{}
-            if ($existing['metadata'] -is [System.Collections.IDictionary]) {
-                foreach ($mk in $existing['metadata'].psbase.Keys) { $mergedMeta[$mk] = $existing['metadata'][$mk] }
-            }
-            if ($res['metadata'] -is [System.Collections.IDictionary]) {
-                foreach ($mk in $res['metadata'].psbase.Keys) { $mergedMeta[$mk] = $res['metadata'][$mk] }
-            }
-            $isCustom = ([string]$existing['thumbnailSource'] -eq 'custom')
-            $itemObj = @{
-                id                   = $existing['id']
-                channelId            = $channelId
-                displayName          = $existing['displayName']
-                filePath             = $fp
-                fileExtension        = $ext
-                fileSize             = [long]$res['fileSize']
-                fileModifiedAt       = [string]$res['fileModifiedAt']
-                itemType             = 'file'
-                thumbnailId          = $(if ($isCustom) { $existing['thumbnailId'] } elseif ($res['thumbId']) { $res['thumbId'] } else { $existing['thumbnailId'] })
-                thumbnailSource      = $(if ($isCustom) { 'custom' } else { $res['thumbSource'] })
-                thumbnailNeedsReview = $(if ($isCustom) { $false } else { [bool]$res['needsReview'] })
-                status               = 'valid'
-                isFlagged            = [bool]$existing['isFlagged']
-                tags                 = $mergeRes['mergedTags']
-                autoAppliedTags      = $mergeRes['appliedAutoTags']
-                suppressedAutoTags   = $existing['suppressedAutoTags']
-                metadata             = $mergedMeta
-                createdAt            = $existing['createdAt']
-                updatedAt            = $now
-            }
-            [void]$toUpsert.Add($itemObj)
+        $sumParseMs += [long]$res['parseMs']
+        $sumThumbMs += [long]$res['thumbMs']
+        $sumTaxMs += [long]$res['taxMs']
+        $hItem = $res['hydratedItem']
+        $dItem = $res['dehydratedItem']
+        [void]$hydratedToUpsert.Add($hItem)
+        [void]$dehydratedToUpsert.Add($dItem)
+        if ([bool]$res['isUpdate']) {
             $updated++
         } else {
-            $mergeRes = Merge-AutoTagsWithSuppression -ExistingTags $staticTags -ExistingAutoApplied $null -SuppressedAutoTags $null -NewAutoTags $freshAuto
-            $itemObj = @{
-                id                   = [Guid]::NewGuid().ToString()
-                channelId            = $channelId
-                displayName          = $disp
-                filePath             = $fp
-                fileExtension        = $ext
-                fileSize             = [long]$res['fileSize']
-                fileModifiedAt       = [string]$res['fileModifiedAt']
-                itemType             = 'file'
-                thumbnailId          = $res['thumbId']
-                thumbnailSource      = $res['thumbSource']
-                thumbnailNeedsReview = [bool]$res['needsReview']
-                status               = 'valid'
-                isFlagged            = $false
-                tags                 = $mergeRes['mergedTags']
-                autoAppliedTags      = $mergeRes['appliedAutoTags']
-                metadata             = $res['metadata']
-                createdAt            = $now
-                updatedAt            = $now
-            }
-            [void]$toUpsert.Add($itemObj)
-            $existingByPath[$norm] = $itemObj
+            $existingByPath[[string]$wm['norm']] = $hItem
             $added++
         }
     }
     $swMerge.Stop()
 
     $swCommit = [System.Diagnostics.Stopwatch]::StartNew()
-    for ($i = 0; $i -lt $toUpsert.Count; $i += 250) {
-        $batch = New-Object System.Collections.ArrayList
-        $end = [Math]::Min($i + 250, $toUpsert.Count)
-        for ($j = $i; $j -lt $end; $j++) { [void]$batch.Add($toUpsert[$j]) }
-        Add-CatalogOp -Ctx $Ctx -Type 'ITEMS_UPSERT' -Payload @{ items = $batch } -SkipAutoCompact $deferCompact | Out-Null
+    for ($i = 0; $i -lt $dehydratedToUpsert.Count; $i += 500) {
+        $end = [Math]::Min($i + 500, $dehydratedToUpsert.Count)
+        if ($i -eq 0 -and $end -eq $dehydratedToUpsert.Count) {
+            $dBatch = $dehydratedToUpsert
+            $hBatch = $hydratedToUpsert
+        } else {
+            $dBatch = New-Object System.Collections.ArrayList($end - $i)
+            $hBatch = New-Object System.Collections.ArrayList($end - $i)
+            for ($j = $i; $j -lt $end; $j++) {
+                [void]$dBatch.Add($dehydratedToUpsert[$j])
+                [void]$hBatch.Add($hydratedToUpsert[$j])
+            }
+        }
+        Add-CatalogOp -Ctx $Ctx -Type 'ITEMS_UPSERT' -Payload @{ items = $dBatch } -SkipAutoCompact $deferCompact -PreDehydrated $true -PreNormalized $true -PreHydratedItems $hBatch -DeferStats $deferCompact | Out-Null
+    }
+    if ($deferCompact -and $added -gt 0) {
+        if ($Ctx.ChannelStats.ContainsKey($channelId)) {
+            $Ctx.ChannelStats[$channelId]['itemCount'] = [int]$Ctx.ChannelStats[$channelId]['itemCount'] + $added
+        } else {
+            $Ctx.ChannelStats[$channelId] = @{ itemCount = $added; tagKeys = (New-Object System.Collections.ArrayList); brokenCount = 0; flaggedCount = 0 }
+        }
     }
     $swCommit.Stop()
     $swTotal.Stop()
@@ -389,8 +337,12 @@ function Invoke-IndexPathsIntoChannel {
             $totMs = [Math]::Max(1, $swTotal.ElapsedMilliseconds)
             $rateStr = ([Math]::Round(($workItems.Count * 1000.0) / $totMs, 1)).ToString([System.Globalization.CultureInfo]::InvariantCulture)
             $wCount = if ($Ctx.ContainsKey('WorkerPoolSize') -and $Ctx['WorkerPoolSize']) { [int]$Ctx['WorkerPoolSize'] } else { Get-IndexingWorkerCount }
+            $wDiv = [Math]::Max(1, $wCount)
+            $pWall = [long][Math]::Round($sumParseMs / $wDiv)
+            $tWall = [long][Math]::Round($sumThumbMs / $wDiv)
+            $xWall = [long][Math]::Round($sumTaxMs / $wDiv)
             if (Get-Command Write-StartupLog -ErrorAction SilentlyContinue) {
-                Write-StartupLog "[PERF] IndexBatch files=$($workItems.Count) workers=$wCount totalMs=$totMs extractMs=$($swExtract.ElapsedMilliseconds) mergeMs=$($swMerge.ElapsedMilliseconds) commitMs=$($swCommit.ElapsedMilliseconds) rate=$rateStr/s"
+                Write-StartupLog "[PERF] IndexBatch files=$($workItems.Count) workers=$wCount totalMs=$totMs extractMs=$($swExtract.ElapsedMilliseconds) (parse~${pWall}ms thumb~${tWall}ms tax~${xWall}ms) mergeMs=$($swMerge.ElapsedMilliseconds) commitMs=$($swCommit.ElapsedMilliseconds) rate=$rateStr/s"
             }
         } catch {}
     }
@@ -400,7 +352,7 @@ function Invoke-IndexPathsIntoChannel {
         updated           = $updated
         skippedDuplicates = $skipped
         errors            = $errors
-        items             = $toUpsert
+        items             = $hydratedToUpsert
     }
 }
 

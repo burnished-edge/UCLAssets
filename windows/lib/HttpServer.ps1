@@ -680,12 +680,12 @@ function Invoke-HandleHttpClient {
                         $extInfo = Get-AssetMetadataAndThumb $Ctx $targetPath
                         $fi = New-Object System.IO.FileInfo($targetPath)
                         $mergedMeta = @{}
-                        if ($it['metadata'] -is [hashtable]) {
+                        if ($it['metadata'] -is [System.Collections.IDictionary]) {
                             foreach ($mk in $it['metadata'].psbase.Keys) { $mergedMeta[$mk] = $it['metadata'][$mk] }
                         }
                         foreach ($mk in $extInfo['metadata'].psbase.Keys) { $mergedMeta[$mk] = $extInfo['metadata'][$mk] }
                         $mergedTags = @{}
-                        if ($it['tags'] -is [hashtable]) {
+                        if ($it['tags'] -is [System.Collections.IDictionary]) {
                             foreach ($tk in $it['tags'].psbase.Keys) { $mergedTags[$tk] = $it['tags'][$tk] }
                         }
                         foreach ($tk in $extInfo['autoTags'].psbase.Keys) { $mergedTags[$tk] = $extInfo['autoTags'][$tk] }

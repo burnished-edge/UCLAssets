@@ -1171,7 +1171,7 @@ function Get-AssetMetadataAndThumb {
         $baseSig = "$($fiMain.Length):$($fiMain.LastWriteTimeUtc.ToString('o'))"
     } catch {}
 
-    # Probe cached sidecar map FIRST so we can skip embedded RevitPreview4.0 extraction if a sidecar image exists or SkipThumbnail=true
+    $swParse = [System.Diagnostics.Stopwatch]::StartNew()
     $sidecars = Find-SidecarsForFile -FilePath $FilePath -Ext $ext
     $sidecarImg = $sidecars['sidecarImg']
     $sidecarPdf = $sidecars['sidecarPdf']
@@ -1272,8 +1272,10 @@ function Get-AssetMetadataAndThumb {
         }
         $baseSig = "$baseSig|dyn:$($dyn['mtimeTicks'])"
     }
+    $swParse.Stop()
 
     # 4-Tier JPEG thumbnail pipeline (skipped completely during fast re-tagging)
+    $swThumb = [System.Diagnostics.Stopwatch]::StartNew()
     $thumbId = $null
     $thumbSource = 'fallback'
     $needsReview = $true
@@ -1327,8 +1329,10 @@ function Get-AssetMetadataAndThumb {
             elseif ($sidecarPdf) { $meta['sidecarPdfPath'] = $sidecarPdf; $meta['needsPdfThumb'] = $true }
         }
     }
+    $swThumb.Stop()
 
     # Reuse cached extractedText or optionally run Tier 3 Windows OCR on sidecar image
+    $swTax = [System.Diagnostics.Stopwatch]::StartNew()
     if (-not $meta['extractedText'] -and $ExistingMeta -is [System.Collections.IDictionary] -and $ExistingMeta['extractedText'] -and [string]$ExistingMeta['extractedTextSignature'] -eq $baseSig) {
         $meta['extractedText'] = [string]$ExistingMeta['extractedText']
         if ($ExistingMeta['extractedTextSource']) { $meta['extractedTextSource'] = [string]$ExistingMeta['extractedTextSource'] }
@@ -1393,6 +1397,7 @@ function Get-AssetMetadataAndThumb {
             }
         }
     }
+    $swTax.Stop()
 
     return @{
         metadata    = $meta
@@ -1400,5 +1405,8 @@ function Get-AssetMetadataAndThumb {
         thumbId     = $thumbId
         thumbSource = $thumbSource
         needsReview = $needsReview
+        parseMs     = $swParse.ElapsedMilliseconds
+        thumbMs     = $swThumb.ElapsedMilliseconds
+        taxMs       = $swTax.ElapsedMilliseconds
     }
 }
