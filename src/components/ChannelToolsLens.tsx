@@ -259,20 +259,49 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
     }
   };
 
+  const [retagProgress, setRetagProgress] = useState<{ done: number; total: number } | null>(null);
+
   const handleRetag = async () => {
     if (status?.readOnly) return;
     setRetagging(true);
+    const fileItems = channelItems.filter((i) => i.itemType === 'file');
+    const BATCH = 250;
+    setRetagProgress({ done: 0, total: fileItems.length });
     try {
-      const res = await api.retagChannel(channelId, false);
+      let totalUpdated = 0;
+      let totalTagsAdded = 0;
+      let totalNeedsCls = 0;
+      if (fileItems.length <= BATCH) {
+        const res = await api.retagChannel(channelId, { runOcr: false, returnCatalog: false });
+        totalUpdated = res.itemsUpdated;
+        totalTagsAdded = res.tagsAdded;
+        totalNeedsCls = res.needsClassificationCount;
+        setRetagProgress({ done: fileItems.length, total: fileItems.length });
+      } else {
+        for (let i = 0; i < fileItems.length; i += BATCH) {
+          const chunkIds = fileItems.slice(i, i + BATCH).map((x) => x.id);
+          const res = await api.retagChannel(channelId, {
+            runOcr: false,
+            itemIds: chunkIds,
+            returnCatalog: false,
+            deferCompact: true,
+          });
+          totalUpdated += res.itemsUpdated;
+          totalTagsAdded += res.tagsAdded;
+          totalNeedsCls += res.needsClassificationCount;
+          setRetagProgress({ done: Math.min(fileItems.length, i + chunkIds.length), total: fileItems.length });
+        }
+      }
       await refreshCatalog();
       addToast(
-        `Re-tagged ${res.itemsUpdated} item(s): +${res.tagsAdded} tag(s), ${res.needsClassificationCount} needing classification`,
+        `Re-tagged ${totalUpdated} item(s): +${totalTagsAdded} tag(s), ${totalNeedsCls} needing classification`,
         'success'
       );
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setRetagging(false);
+      setRetagProgress(null);
     }
   };
 
@@ -286,8 +315,22 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
       });
       let ocrMsg = '';
       if (capabilities?.hostType === 'powershell') {
-        const ocrRes = await api.retagChannel(channelId, true);
-        ocrMsg = ocrRes.ocrScanned > 0 ? `, OCR scanned ${ocrRes.ocrScanned} sidecar(s)` : '';
+        const fileItems = channelItems.filter((i) => i.itemType === 'file');
+        const OCR_BATCH = 100;
+        let totalOcr = 0;
+        setScanProgress({ done: 0, total: fileItems.length });
+        for (let i = 0; i < fileItems.length; i += OCR_BATCH) {
+          const chunkIds = fileItems.slice(i, i + OCR_BATCH).map((x) => x.id);
+          const ocrRes = await api.retagChannel(channelId, {
+            runOcr: true,
+            itemIds: chunkIds,
+            returnCatalog: false,
+            deferCompact: true,
+          });
+          totalOcr += ocrRes.ocrScanned;
+          setScanProgress({ done: Math.min(fileItems.length, i + chunkIds.length), total: fileItems.length });
+        }
+        ocrMsg = totalOcr > 0 ? `, OCR scanned ${totalOcr} sidecar(s)` : '';
       }
       await refreshCatalog();
       addToast(
@@ -397,7 +440,11 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
                 title="Re-run taxonomy auto-tagging on all items in this channel while preserving manual tags and respecting deleted (suppressed) tags"
               >
                 {retagging ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-                {retagging ? 'Re-running Auto-Tagging...' : 'Re-run Auto-Tagging'}
+                {retagging
+                  ? retagProgress && retagProgress.total > 0
+                    ? `Re-tagging (${retagProgress.done}/${retagProgress.total})...`
+                    : 'Re-running Auto-Tagging...'
+                  : 'Re-run Auto-Tagging'}
               </button>
 
               <button

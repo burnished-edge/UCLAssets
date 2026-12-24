@@ -46,10 +46,29 @@ function Read-CfbfNamedStreams {
     param([string]$FilePath, [string[]]$TargetNames)
     $results = @{}
     $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $bs = $null
     try {
-        if ($fs.Length -lt 512) { return $results }
-        $header = New-Object byte[] 512
-        [void]$fs.Read($header, 0, 512)
+        $fileLen = $fs.Length
+        if ($fileLen -lt 512) { return $results }
+
+        # Fast path: small-to-medium files (<= 8 MB, typical .rfa / detail .rvt) read in ONE sequential I/O
+        # Large Revit files (> 8 MB, e.g. 50-500 MB .rvt) stream via 64 KB BufferedStream with zero big RAM allocation
+        $memBuf = $null
+        if ($fileLen -le 8388608) {
+            $memBuf = New-Object byte[] ([int]$fileLen)
+            $offRead = 0
+            while ($offRead -lt $memBuf.Length) {
+                $n = $fs.Read($memBuf, $offRead, $memBuf.Length - $offRead)
+                if ($n -le 0) { break }
+                $offRead += $n
+            }
+            $header = $memBuf
+        } else {
+            $bs = New-Object System.IO.BufferedStream($fs, 65536)
+            $header = New-Object byte[] 512
+            [void]$bs.Read($header, 0, 512)
+        }
+
         if (-not (Compare-BytePrefix $header 0 $script:CfbfMagic)) { return $results }
 
         $sectorShift = [BitConverter]::ToUInt16($header, 30)
@@ -64,16 +83,27 @@ function Read-CfbfNamedStreams {
         $firstDifatSector = [BitConverter]::ToUInt32($header, 68)
         $numDifatSectors = [BitConverter]::ToUInt32($header, 72)
 
-        $readSec = {
-            param([uint32]$secIdx)
-            $pos = ([int64]$secIdx + 1) * $sectorSize
-            if ($pos -ge $fs.Length) { return ,([byte[]]@()) }
-            [void]$fs.Seek($pos, [System.IO.SeekOrigin]::Begin)
-            $buf = New-Object byte[] $sectorSize
-            $read = $fs.Read($buf, 0, $sectorSize)
-            if ($read -lt $sectorSize) {
-                $trimmed = New-Object byte[] $read
-                [Array]::Copy($buf, $trimmed, $read)
+        $readRange = {
+            param([uint32]$startSecIdx, [int]$secCount)
+            $pos = ([int64]$startSecIdx + 1) * $sectorSize
+            if ($pos -ge $fileLen) { return ,([byte[]]@()) }
+            $want = [int][Math]::Min(([int64]$secCount * $sectorSize), ($fileLen - $pos))
+            if ($want -le 0) { return ,([byte[]]@()) }
+            $buf = New-Object byte[] $want
+            if ($null -ne $memBuf) {
+                [System.Buffer]::BlockCopy($memBuf, [int]$pos, $buf, 0, $want)
+                return ,$buf
+            }
+            [void]$bs.Seek($pos, [System.IO.SeekOrigin]::Begin)
+            $got = 0
+            while ($got -lt $want) {
+                $n = $bs.Read($buf, $got, $want - $got)
+                if ($n -le 0) { break }
+                $got += $n
+            }
+            if ($got -lt $want) {
+                $trimmed = New-Object byte[] $got
+                [System.Buffer]::BlockCopy($buf, 0, $trimmed, 0, $got)
                 return ,$trimmed
             }
             return ,$buf
@@ -91,7 +121,7 @@ function Read-CfbfNamedStreams {
         $dCount = 0
         while ([int64]$difatSec -lt $script:CfbfMaxRegSector -and $dCount -lt $numDifatSectors -and $fatSectorIds.Count -lt $numFatSectors -and -not $difatSeen.ContainsKey($difatSec)) {
             $difatSeen[$difatSec] = $true
-            $dbuf = & $readSec $difatSec
+            $dbuf = & $readRange $difatSec 1
             if ($dbuf.Length -lt $sectorSize) { break }
             for ($i = 0; $i -lt $entriesPerDifat -and $fatSectorIds.Count -lt $numFatSectors; $i++) {
                 $s = [BitConverter]::ToUInt32($dbuf, $i * 4)
@@ -105,34 +135,52 @@ function Read-CfbfNamedStreams {
         $totalFatEntries = $fatSectorIds.Count * $entriesPerSector
         $fat = New-Object uint32[] $totalFatEntries
         $fatByteOffset = 0
-        foreach ($fsIdx in $fatSectorIds) {
-            $fbuf = & $readSec $fsIdx
+        $maxRunSecs = [Math]::Max(1, [int](262144 / $sectorSize))
+        $fiIdx = 0
+        while ($fiIdx -lt $fatSectorIds.Count) {
+            $runStart = $fatSectorIds[$fiIdx]
+            $runLen = 1
+            while (($fiIdx + $runLen) -lt $fatSectorIds.Count -and $runLen -lt $maxRunSecs -and $fatSectorIds[$fiIdx + $runLen] -eq ($runStart + [uint32]$runLen)) {
+                $runLen++
+            }
+            $fbuf = & $readRange $runStart $runLen
             $copyBytes = [Math]::Min(([int][Math]::Floor($fbuf.Length / 4)) * 4, ($totalFatEntries * 4) - $fatByteOffset)
             if ($copyBytes -gt 0) {
                 [System.Buffer]::BlockCopy($fbuf, 0, $fat, $fatByteOffset, $copyBytes)
                 $fatByteOffset += $copyBytes
             }
+            $fiIdx += $runLen
         }
 
         $readChain = {
             param([uint32]$startSec, [int64]$maxBytes)
-            $ms = New-Object System.IO.MemoryStream
+            $chain = New-Object System.Collections.Generic.List[uint32]
             $sec = $startSec
             $seen = @{}
-            while ([int64]$sec -lt $script:CfbfMaxRegSector -and $ms.Length -lt $maxBytes -and -not $seen.ContainsKey($sec)) {
+            $maxSecs = [int][Math]::Ceiling([double]$maxBytes / [double]$sectorSize) + 1
+            while ([int64]$sec -lt $script:CfbfMaxRegSector -and $chain.Count -lt $maxSecs -and -not $seen.ContainsKey($sec)) {
                 $seen[$sec] = $true
-                $b = & $readSec $sec
-                if ($b.Length -eq 0) { break }
-                $ms.Write($b, 0, $b.Length)
+                $chain.Add($sec)
                 $sec = if ($sec -lt $fat.Length) { $fat[[int]$sec] } else { $script:CfbfEndOfChain }
+            }
+            if ($chain.Count -eq 0) { return ,([byte[]]@()) }
+
+            $ms = New-Object System.IO.MemoryStream([int][Math]::Min($maxBytes, ([int64]$chain.Count * $sectorSize)))
+            $ci = 0
+            while ($ci -lt $chain.Count -and $ms.Length -lt $maxBytes) {
+                $rStart = $chain[$ci]
+                $rLen = 1
+                while (($ci + $rLen) -lt $chain.Count -and $rLen -lt $maxRunSecs -and $chain[$ci + $rLen] -eq ($rStart + [uint32]$rLen)) {
+                    $rLen++
+                }
+                $b = & $readRange $rStart $rLen
+                if ($b.Length -eq 0) { break }
+                $toWrite = [int][Math]::Min([int64]$b.Length, ($maxBytes - $ms.Length))
+                if ($toWrite -gt 0) { $ms.Write($b, 0, $toWrite) }
+                $ci += $rLen
             }
             $arr = $ms.ToArray()
             $ms.Dispose()
-            if ($arr.Length -gt $maxBytes) {
-                $out = New-Object byte[] ([int]$maxBytes)
-                [Array]::Copy($arr, $out, [int]$maxBytes)
-                return ,$out
-            }
             return ,$arr
         }
 
@@ -194,18 +242,27 @@ function Read-CfbfNamedStreams {
             }
         }
     } finally {
+        if ($null -ne $bs) { $bs.Dispose() }
         $fs.Dispose()
     }
     return $results
 }
 
 function Parse-RevitMetadataAndPreview {
-    param([string]$FilePath)
+    param(
+        [string]$FilePath,
+        [bool]$IncludePreview = $true
+    )
     $meta = @{}
     $preview = $null
     $extraMaterials = New-Object System.Collections.ArrayList
+    $targets = if ($IncludePreview) {
+        @('BasicFileInfo', 'ProjectInformation', 'PartAtom', 'RevitPreview4.0')
+    } else {
+        @('BasicFileInfo', 'ProjectInformation', 'PartAtom')
+    }
     try {
-        $streams = Read-CfbfNamedStreams -FilePath $FilePath -TargetNames @('BasicFileInfo', 'ProjectInformation', 'PartAtom', 'RevitPreview4.0')
+        $streams = Read-CfbfNamedStreams -FilePath $FilePath -TargetNames $targets
     } catch {
         return @{ metadata = $meta; preview = $null; extraMaterials = $extraMaterials }
     }
@@ -478,6 +535,52 @@ function Parse-OfficeOrGenericPreview {
     return @{ metadata = $meta; preview = $preview }
 }
 
+$script:JpegCodec = $null
+foreach ($enc in [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()) {
+    if ($enc.MimeType -eq 'image/jpeg') { $script:JpegCodec = $enc; break }
+}
+
+$script:DirFileCache = @{}
+$script:AncestorDbCache = @{}
+
+function Clear-ParserCaches {
+    $script:DirFileCache.Clear()
+    $script:AncestorDbCache.Clear()
+}
+
+function Get-DirFileMap {
+    param([string]$DirPath)
+    if ([string]::IsNullOrWhiteSpace($DirPath)) { return $null }
+    $key = $DirPath.ToLowerInvariant()
+    if ($script:DirFileCache.ContainsKey($key)) {
+        return $script:DirFileCache[$key]
+    }
+    if ($script:DirFileCache.Count -ge 4096) {
+        $script:DirFileCache.Clear()
+    }
+    if (-not [System.IO.Directory]::Exists($DirPath)) {
+        $script:DirFileCache[$key] = $null
+        return $null
+    }
+    $map = @{}
+    try {
+        foreach ($f in [System.IO.Directory]::GetFiles($DirPath)) {
+            $bn = [System.IO.Path]::GetFileName($f).ToLowerInvariant()
+            $map[$bn] = $f
+        }
+    } catch {}
+    $script:DirFileCache[$key] = $map
+    return $map
+}
+
+function Find-FileInDirCache {
+    param([string]$DirPath, [string]$FileNameLower)
+    $map = Get-DirFileMap $DirPath
+    if ($null -eq $map) { return $null }
+    if ($map.ContainsKey($FileNameLower)) { return [string]$map[$FileNameLower] }
+    return $null
+}
+
 function ConvertTo-ThumbJpegBytes {
     param([byte[]]$InputBytes)
     $msIn = [System.IO.MemoryStream]::new($InputBytes)
@@ -498,11 +601,10 @@ function ConvertTo-ThumbJpegBytes {
                 $g.DrawImage($img, 0, 0, $dstW, $dstH)
             } finally { $g.Dispose() }
 
-            $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
             $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
             $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]85)
             $msOut = New-Object System.IO.MemoryStream
-            $bmp.Save($msOut, $jpegCodec, $ep)
+            $bmp.Save($msOut, $script:JpegCodec, $ep)
             $outArr = $msOut.ToArray()
             $msOut.Dispose()
             $ep.Dispose()
@@ -704,20 +806,21 @@ function Get-ConsolidatedMetadataDb {
     } catch { return $null }
 }
 
-function Parse-DynamoSidecarJson {
-    param([string]$FilePath)
-    $fullPath = $FilePath
-    try { $fullPath = [System.IO.Path]::GetFullPath($FilePath) } catch {}
-    $dir = [System.IO.Path]::GetDirectoryName($fullPath)
-    $stem = [System.IO.Path]::GetFileNameWithoutExtension($fullPath)
-    $baseLow = [System.IO.Path]::GetFileName($fullPath).ToLowerInvariant()
-
-    # 1. Search up to 8 ancestors (+ Thumbnails/.thumbs) for consolidated uclassets-metadata.json
+function Get-AncestorDbPathsForDir {
+    param([string]$DirPath)
+    $key = $DirPath.ToLowerInvariant()
+    if ($script:AncestorDbCache.ContainsKey($key)) {
+        return ,$script:AncestorDbCache[$key]
+    }
+    if ($script:AncestorDbCache.Count -ge 4096) {
+        $script:AncestorDbCache.Clear()
+    }
+    $found = New-Object System.Collections.ArrayList
     $candDirs = New-Object System.Collections.ArrayList
-    [void]$candDirs.Add($dir)
-    [void]$candDirs.Add([System.IO.Path]::Combine($dir, 'Thumbnails'))
-    [void]$candDirs.Add([System.IO.Path]::Combine($dir, '.thumbs'))
-    $cur = $dir
+    [void]$candDirs.Add($DirPath)
+    [void]$candDirs.Add([System.IO.Path]::Combine($DirPath, 'Thumbnails'))
+    [void]$candDirs.Add([System.IO.Path]::Combine($DirPath, '.thumbs'))
+    $cur = $DirPath
     for ($depth = 0; $depth -lt 8; $depth++) {
         $parent = $null
         try { $parent = [System.IO.Path]::GetDirectoryName($cur) } catch {}
@@ -725,10 +828,27 @@ function Parse-DynamoSidecarJson {
         [void]$candDirs.Add($parent)
         $cur = $parent
     }
-
     foreach ($cd in $candDirs) {
-        $dbPath = [System.IO.Path]::Combine($cd, 'uclassets-metadata.json')
-        if (-not [System.IO.File]::Exists($dbPath)) { continue }
+        $hit = Find-FileInDirCache -DirPath $cd -FileNameLower 'uclassets-metadata.json'
+        if ($hit) { [void]$found.Add(@{ dir = $cd; dbPath = $hit }) }
+    }
+    $script:AncestorDbCache[$key] = $found
+    return ,$found
+}
+
+function Parse-DynamoSidecarJson {
+    param([string]$FilePath)
+    $fullPath = $FilePath
+    try { $fullPath = [System.IO.Path]::GetFullPath($FilePath) } catch {}
+    $dir = [System.IO.Path]::GetDirectoryName($fullPath)
+    $stemLow = [System.IO.Path]::GetFileNameWithoutExtension($fullPath).ToLowerInvariant()
+    $baseLow = [System.IO.Path]::GetFileName($fullPath).ToLowerInvariant()
+
+    # 1. Lookup cached ancestor uclassets-metadata.json DBs (0 File.Exists calls per file)
+    $ancList = Get-AncestorDbPathsForDir -DirPath $dir
+    foreach ($anc in $ancList) {
+        $cd = [string]$anc['dir']
+        $dbPath = [string]$anc['dbPath']
         $db = Get-ConsolidatedMetadataDb $dbPath
         if ($null -eq $db) { continue }
 
@@ -750,11 +870,12 @@ function Parse-DynamoSidecarJson {
         }
     }
 
-    # 2. Fallback to legacy per-file <stem>.uclassets.json sidecar
+    # 2. Fallback to legacy per-file <stem>.uclassets.json via cached dir map
+    $legacyName = "$stemLow.uclassets.json"
     $sidecarPath = $null
     foreach ($cd in @($dir, [System.IO.Path]::Combine($dir, 'Thumbnails'), [System.IO.Path]::Combine($dir, '.thumbs'))) {
-        $cand = [System.IO.Path]::Combine($cd, "$stem.uclassets.json")
-        if ([System.IO.File]::Exists($cand)) { $sidecarPath = $cand; break }
+        $cand = Find-FileInDirCache -DirPath $cd -FileNameLower $legacyName
+        if ($cand) { $sidecarPath = $cand; break }
     }
     if (-not $sidecarPath) { return $null }
 
@@ -810,6 +931,37 @@ function Invoke-WindowsOcrOnImage {
     return $null
 }
 
+function Find-SidecarsForFile {
+    param([string]$FilePath, [string]$Ext)
+    $dir = [System.IO.Path]::GetDirectoryName($FilePath)
+    $stemLow = [System.IO.Path]::GetFileNameWithoutExtension($FilePath).ToLowerInvariant()
+    $sidecarImg = $null
+    $sidecarPdf = $null
+
+    foreach ($candDir in @($dir, [System.IO.Path]::Combine($dir, 'Thumbnails'), [System.IO.Path]::Combine($dir, '.thumbs'))) {
+        $dirMap = Get-DirFileMap $candDir
+        if ($null -eq $dirMap) { continue }
+        if (-not $sidecarImg) {
+            foreach ($imgExt in @('.jpg', '.jpeg', '.jpe', '.png', '.tif', '.tiff', '.bmp', '.tga')) {
+                $key = "$stemLow$imgExt"
+                if ($dirMap.ContainsKey($key)) {
+                    $cand = [string]$dirMap[$key]
+                    if ([string]::Compare($cand, $FilePath, [System.StringComparison]::OrdinalIgnoreCase) -ne 0) {
+                        $sidecarImg = $cand
+                        break
+                    }
+                }
+            }
+        }
+        if (-not $sidecarPdf -and $Ext -ne 'pdf') {
+            $pdfKey = "$stemLow.pdf"
+            if ($dirMap.ContainsKey($pdfKey)) { $sidecarPdf = [string]$dirMap[$pdfKey] }
+        }
+        if ($sidecarImg -and ($sidecarPdf -or $Ext -eq 'pdf')) { break }
+    }
+    return @{ sidecarImg = $sidecarImg; sidecarPdf = $sidecarPdf }
+}
+
 function Get-AssetMetadataAndThumb {
     param(
         $Ctx,
@@ -818,7 +970,9 @@ function Get-AssetMetadataAndThumb {
         $Taxonomy = $null,
         $FolderSegments = $null,
         [bool]$RunOcr = $false,
-        $ExistingMeta = $null
+        $ExistingMeta = $null,
+        [bool]$SkipThumbnail = $false,
+        $CompiledTaxonomy = $null
     )
     $ext = [System.IO.Path]::GetExtension($FilePath).TrimStart('.').ToLowerInvariant()
     $dispName = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
@@ -831,40 +985,49 @@ function Get-AssetMetadataAndThumb {
         $baseSig = "$($fiMain.Length):$($fiMain.LastWriteTimeUtc.ToString('o'))"
     } catch {}
 
+    # Probe cached sidecar map FIRST so we can skip embedded RevitPreview4.0 extraction if a sidecar image exists or SkipThumbnail=true
+    $sidecars = Find-SidecarsForFile -FilePath $FilePath -Ext $ext
+    $sidecarImg = $sidecars['sidecarImg']
+    $sidecarPdf = $sidecars['sidecarPdf']
+    $needEmbeddedPreview = (-not $SkipThumbnail) -and (-not $sidecarImg)
+
     if ($ext -in @('rvt', 'rfa', 'rte', 'rft')) {
-        $r = Parse-RevitMetadataAndPreview $FilePath
+        $r = Parse-RevitMetadataAndPreview -FilePath $FilePath -IncludePreview $needEmbeddedPreview
         $meta = $r.metadata; $embedded = $r.preview
         if ($r.extraMaterials) {
             foreach ($em in $r.extraMaterials) { [void]$extraMaterials.Add($em) }
         }
         if ($ext -eq 'rfa') {
-            $tc = Parse-TypeCatalogTxt $FilePath
-            if ($null -ne $tc) {
-                if ($tc['manufacturer'] -and -not $meta['revitManufacturer']) { $meta['revitManufacturer'] = $tc['manufacturer'] }
-                if ($tc['model'] -and -not $meta['revitModel']) { $meta['revitModel'] = $tc['model'] }
-                if ($tc['description'] -and -not $meta['revitDescription']) { $meta['revitDescription'] = $tc['description'] }
-                if ($tc['revitTypes'] -and $tc['revitTypes'].Count -gt 0) {
-                    $mergedT = New-Object System.Collections.ArrayList
-                    $seenT = @{}
-                    foreach ($t in (Ensure-ArrayList $meta['revitTypes'])) {
-                        $lt = ([string]$t).ToLowerInvariant()
-                        if (-not $seenT.ContainsKey($lt)) { $seenT[$lt] = $true; [void]$mergedT.Add($t) }
+            $txtHit = Find-FileInDirCache -DirPath ([System.IO.Path]::GetDirectoryName($FilePath)) -FileNameLower "$($dispName.ToLowerInvariant()).txt"
+            if ($txtHit) {
+                $tc = Parse-TypeCatalogTxt $FilePath
+                if ($null -ne $tc) {
+                    if ($tc['manufacturer'] -and -not $meta['revitManufacturer']) { $meta['revitManufacturer'] = $tc['manufacturer'] }
+                    if ($tc['model'] -and -not $meta['revitModel']) { $meta['revitModel'] = $tc['model'] }
+                    if ($tc['description'] -and -not $meta['revitDescription']) { $meta['revitDescription'] = $tc['description'] }
+                    if ($tc['revitTypes'] -and $tc['revitTypes'].Count -gt 0) {
+                        $mergedT = New-Object System.Collections.ArrayList
+                        $seenT = @{}
+                        foreach ($t in (Ensure-ArrayList $meta['revitTypes'])) {
+                            $lt = ([string]$t).ToLowerInvariant()
+                            if (-not $seenT.ContainsKey($lt)) { $seenT[$lt] = $true; [void]$mergedT.Add($t) }
+                        }
+                        foreach ($t in $tc['revitTypes']) {
+                            $lt = ([string]$t).ToLowerInvariant()
+                            if (-not $seenT.ContainsKey($lt)) { $seenT[$lt] = $true; [void]$mergedT.Add($t) }
+                        }
+                        $meta['revitTypes'] = $mergedT
                     }
-                    foreach ($t in $tc['revitTypes']) {
-                        $lt = ([string]$t).ToLowerInvariant()
-                        if (-not $seenT.ContainsKey($lt)) { $seenT[$lt] = $true; [void]$mergedT.Add($t) }
+                    foreach ($m in $tc['materials']) { [void]$extraMaterials.Add($m) }
+                    $comb = @($meta['extractedText'], $tc['extractedText']) | Where-Object { $_ }
+                    $joinedTc = $comb -join "`n"
+                    if ($joinedTc.Length -gt 16384) { $joinedTc = $joinedTc.Substring(0, 16384) }
+                    if ($joinedTc) {
+                        $meta['extractedText'] = $joinedTc
+                        if (-not $meta['extractedTextSource']) { $meta['extractedTextSource'] = 'type_catalog' }
                     }
-                    $meta['revitTypes'] = $mergedT
+                    $baseSig = "$baseSig|tc:$($tc['mtimeTicks'])"
                 }
-                foreach ($m in $tc['materials']) { [void]$extraMaterials.Add($m) }
-                $comb = @($meta['extractedText'], $tc['extractedText']) | Where-Object { $_ }
-                $joinedTc = $comb -join "`n"
-                if ($joinedTc.Length -gt 16384) { $joinedTc = $joinedTc.Substring(0, 16384) }
-                if ($joinedTc) {
-                    $meta['extractedText'] = $joinedTc
-                    if (-not $meta['extractedTextSource']) { $meta['extractedTextSource'] = 'type_catalog' }
-                }
-                $baseSig = "$baseSig|tc:$($tc['mtimeTicks'])"
             }
         }
     } elseif ($ext -eq 'dwg') {
@@ -894,7 +1057,7 @@ function Get-AssetMetadataAndThumb {
     } elseif ($ext -eq 'url') {
         $r = Parse-UrlShortcutMetadata $FilePath
         $meta = $r.metadata; $embedded = $r.preview
-    } elseif ($ext -eq 'emf') {
+    } elseif ($ext -eq 'emf' -and $needEmbeddedPreview) {
         $embedded = Convert-EmfFileToJpegBytes $FilePath
     } elseif ($ext -in @('skp', '3dm', 'docx', 'xlsx', 'pptx')) {
         $r = Parse-OfficeOrGenericPreview $FilePath $ext
@@ -924,73 +1087,59 @@ function Get-AssetMetadataAndThumb {
         $baseSig = "$baseSig|dyn:$($dyn['mtimeTicks'])"
     }
 
-    # 4-Tier JPEG thumbnail pipeline
+    # 4-Tier JPEG thumbnail pipeline (skipped completely during fast re-tagging)
     $thumbId = $null
     $thumbSource = 'fallback'
     $needsReview = $true
 
-    $dir = [System.IO.Path]::GetDirectoryName($FilePath)
-    $stem = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
-    $sidecarImg = $null
-    $sidecarPdf = $null
-
-    foreach ($candDir in @($dir, [System.IO.Path]::Combine($dir, 'Thumbnails'), [System.IO.Path]::Combine($dir, '.thumbs'))) {
-        if (-not [System.IO.Directory]::Exists($candDir)) { continue }
-        foreach ($imgExt in @('.jpg', '.jpeg', '.jpe', '.png', '.tif', '.tiff', '.bmp', '.tga')) {
-            $cand = [System.IO.Path]::Combine($candDir, "$stem$imgExt")
-            if ([System.IO.File]::Exists($cand) -and $cand -ne $FilePath) { $sidecarImg = $cand; break }
-        }
-        if (-not $sidecarPdf -and $ext -ne 'pdf') {
-            $candP = [System.IO.Path]::Combine($candDir, "$stem.pdf")
-            if ([System.IO.File]::Exists($candP)) { $sidecarPdf = $candP }
-        }
-        if ($sidecarImg) { break }
-    }
-
     if ($sidecarImg) {
-        try {
-            $scExt = [System.IO.Path]::GetExtension($sidecarImg).TrimStart('.').ToLowerInvariant()
-            $scBytes = [System.IO.File]::ReadAllBytes($sidecarImg)
-            if ($scExt -eq 'tga') { $scBytes = Convert-TgaBytesToJpegBytes $scBytes }
-            if ($null -ne $scBytes) {
-                $rast = ConvertTo-ThumbJpegBytes $scBytes
-                $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
-                $thumbSource = 'sidecar'
-                $needsReview = $rast.lowDetail
-                $meta['sidecarPath'] = $sidecarImg
-            }
-        } catch {}
+        $meta['sidecarPath'] = $sidecarImg
     }
-
     if ($sidecarPdf -and -not $meta['sidecarPdfPath']) {
         $meta['sidecarPdfPath'] = $sidecarPdf
     }
 
-    if (-not $thumbId) {
-        if ($ext -in @('jpg', 'jpeg', 'jpe', 'png', 'tif', 'tiff', 'bmp', 'gif', 'tga')) {
+    if (-not $SkipThumbnail) {
+        if ($sidecarImg) {
             try {
-                $imgBytes = [System.IO.File]::ReadAllBytes($FilePath)
-                if ($ext -eq 'tga') { $imgBytes = Convert-TgaBytesToJpegBytes $imgBytes }
-                if ($null -ne $imgBytes) {
-                    $rast = ConvertTo-ThumbJpegBytes $imgBytes
+                $scExt = [System.IO.Path]::GetExtension($sidecarImg).TrimStart('.').ToLowerInvariant()
+                $scBytes = [System.IO.File]::ReadAllBytes($sidecarImg)
+                if ($scExt -eq 'tga') { $scBytes = Convert-TgaBytesToJpegBytes $scBytes }
+                if ($null -ne $scBytes) {
+                    $rast = ConvertTo-ThumbJpegBytes $scBytes
                     $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
-                    $thumbSource = 'embedded'
+                    $thumbSource = 'sidecar'
                     $needsReview = $rast.lowDetail
                 }
             } catch {}
-        } elseif ($null -ne $embedded) {
-            try {
-                $rast = ConvertTo-ThumbJpegBytes $embedded
-                $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
-                $thumbSource = 'embedded'
-                $needsReview = $rast.lowDetail
-            } catch {}
         }
-    }
 
-    if (-not $thumbId) {
-        if ($ext -eq 'pdf') { $meta['needsPdfThumb'] = $true }
-        elseif ($sidecarPdf) { $meta['sidecarPdfPath'] = $sidecarPdf; $meta['needsPdfThumb'] = $true }
+        if (-not $thumbId) {
+            if ($ext -in @('jpg', 'jpeg', 'jpe', 'png', 'tif', 'tiff', 'bmp', 'gif', 'tga')) {
+                try {
+                    $imgBytes = [System.IO.File]::ReadAllBytes($FilePath)
+                    if ($ext -eq 'tga') { $imgBytes = Convert-TgaBytesToJpegBytes $imgBytes }
+                    if ($null -ne $imgBytes) {
+                        $rast = ConvertTo-ThumbJpegBytes $imgBytes
+                        $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
+                        $thumbSource = 'embedded'
+                        $needsReview = $rast.lowDetail
+                    }
+                } catch {}
+            } elseif ($null -ne $embedded) {
+                try {
+                    $rast = ConvertTo-ThumbJpegBytes $embedded
+                    $thumbId = Save-ThumbJpegBytes $Ctx $rast.jpegBytes
+                    $thumbSource = 'embedded'
+                    $needsReview = $rast.lowDetail
+                } catch {}
+            }
+        }
+
+        if (-not $thumbId) {
+            if ($ext -eq 'pdf') { $meta['needsPdfThumb'] = $true }
+            elseif ($sidecarPdf) { $meta['sidecarPdfPath'] = $sidecarPdf; $meta['needsPdfThumb'] = $true }
+        }
     }
 
     # Reuse cached extractedText or optionally run Tier 3 Windows OCR on sidecar image
@@ -1032,28 +1181,29 @@ function Get-AssetMetadataAndThumb {
         $autoTags['Format'] = @([string]$meta['formatVersion'])
     }
 
-    if (Get-Command Invoke-TaxonomyAutoTagging -ErrorAction SilentlyContinue) {
-        $activeTax = $Taxonomy
-        if ($null -eq $activeTax) {
-            $tRes = Get-AecTaxonomy -Ctx $Ctx
-            $activeTax = $tRes['taxonomy']
-        }
-        $taxOut = Invoke-TaxonomyAutoTagging -FilePath $FilePath -DisplayName $dispName -FileExtension $ext -FolderSegments $FolderSegments -Metadata $meta -Profile $Profile -Taxonomy $activeTax -ExtraMaterialValues $extraMaterials
-        $meta['needsClassification'] = [bool]$taxOut['needsClassification']
-        $taxTags = $taxOut['taxonomyTags']
-        if ($taxTags -is [System.Collections.IDictionary]) {
-            foreach ($tk in $taxTags.psbase.Keys) {
-                if (-not $autoTags.ContainsKey($tk)) { $autoTags[$tk] = New-Object System.Collections.ArrayList }
-                elseif (-not ($autoTags[$tk] -is [System.Collections.ArrayList])) {
-                    $tmpList = New-Object System.Collections.ArrayList
-                    foreach ($ev in $autoTags[$tk]) { [void]$tmpList.Add($ev) }
-                    $autoTags[$tk] = $tmpList
-                }
-                foreach ($tv in (Ensure-ArrayList $taxTags[$tk])) {
-                    $dup = $false
-                    foreach ($ev in $autoTags[$tk]) { if (([string]$ev).ToLowerInvariant() -eq ([string]$tv).ToLowerInvariant()) { $dup = $true; break } }
-                    if (-not $dup) { [void]$autoTags[$tk].Add($tv) }
-                }
+    $activeTax = $Taxonomy
+    $activeComp = $CompiledTaxonomy
+    if ($null -eq $activeTax -and $null -eq $activeComp) {
+        $tRes = Get-AecTaxonomy -Ctx $Ctx
+        $activeTax = $tRes['taxonomy']
+        $activeComp = $tRes['compiled']
+    }
+    $taxOut = Invoke-TaxonomyAutoTagging -FilePath $FilePath -DisplayName $dispName -FileExtension $ext -FolderSegments $FolderSegments -Metadata $meta -Profile $Profile -Taxonomy $activeTax -ExtraMaterialValues $extraMaterials -CompiledTaxonomy $activeComp
+    $meta['needsClassification'] = [bool]$taxOut['needsClassification']
+    $taxTags = $taxOut['taxonomyTags']
+    if ($taxTags -is [System.Collections.IDictionary]) {
+        foreach ($tk in $taxTags.psbase.Keys) {
+            if (-not $autoTags.ContainsKey($tk)) { $autoTags[$tk] = New-Object System.Collections.ArrayList }
+            elseif (-not ($autoTags[$tk] -is [System.Collections.ArrayList])) {
+                $tmpList = New-Object System.Collections.ArrayList
+                foreach ($ev in $autoTags[$tk]) { [void]$tmpList.Add($ev) }
+                $autoTags[$tk] = $tmpList
+            }
+            foreach ($tv in (Ensure-ArrayList $taxTags[$tk])) {
+                $dup = $false
+                $tvLow = ([string]$tv).ToLowerInvariant()
+                foreach ($ev in $autoTags[$tk]) { if (([string]$ev).ToLowerInvariant() -eq $tvLow) { $dup = $true; break } }
+                if (-not $dup) { [void]$autoTags[$tk].Add($tv) }
             }
         }
     }

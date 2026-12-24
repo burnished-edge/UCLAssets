@@ -290,10 +290,14 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
       if (pathname === '/api/index/scan' && method === 'POST') {
         const body = await readJsonBody<ScanOptions>(req);
         const result = await indexPathsIntoChannel(ctx.store, body);
+        const wantCatalog = body.returnCatalog !== false;
         sendJson(res, 200, {
-          ...result,
+          added: result.added,
+          updated: result.updated,
+          skippedDuplicates: result.skippedDuplicates,
+          errors: result.errors,
+          ...(wantCatalog ? { items: result.items, catalog: ctx.store.getState() } : {}),
           status: ctx.store.getStatus(),
-          catalog: ctx.store.getState(),
         });
         return;
       }
@@ -972,7 +976,13 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           throw new ReadOnlyCatalogError('Catalog is read-only; cannot re-run auto-tagging.');
         }
         const channelId = decodeURIComponent(retagMatch[1]);
-        const body = await readJsonBody<{ runOcr?: boolean }>(req);
+        const body = await readJsonBody<{
+          runOcr?: boolean;
+          itemIds?: string[];
+          returnCatalog?: boolean;
+          deferCompact?: boolean;
+          forceReparse?: boolean;
+        }>(req);
         ctx.store.sync();
         const state = ctx.store.getState();
         const channel = state.channels[channelId];
@@ -983,12 +993,14 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
         const profile = channel.autoTagProfile ?? 'general';
         const { taxonomy } = loadTaxonomy(ctx.store.getStatus().catalogPath);
         const now = new Date().toISOString();
+        const idFilter = Array.isArray(body.itemIds) ? new Set(body.itemIds) : null;
         const toUpsert: ContentItem[] = [];
         let tagsAdded = 0;
         let needsClassificationCount = 0;
 
         for (const item of Object.values(state.items)) {
           if (item.channelId !== channelId || item.itemType !== 'file') continue;
+          if (idFilter && !idFilter.has(item.id)) continue;
           const dirName = path.basename(path.dirname(item.filePath));
           const folderSegments = item.tags.Folder?.length ? item.tags.Folder : (dirName ? [dirName] : []);
 
@@ -1002,6 +1014,7 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
               folderSegments,
               existingMeta: item.metadata,
               runOcr: Boolean(body.runOcr),
+              skipThumbnail: true,
             });
             freshMeta = { ...item.metadata, ...extracted.metadata };
             freshAutoTags = extracted.autoTags;
@@ -1058,10 +1071,12 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           });
         }
 
+        const skipAutoCompact = Boolean(body.deferCompact);
         for (let i = 0; i < toUpsert.length; i += 250) {
-          ctx.store.appendOp('ITEMS_UPSERT', { items: toUpsert.slice(i, i + 250) });
+          ctx.store.appendOp('ITEMS_UPSERT', { items: toUpsert.slice(i, i + 250) }, undefined, skipAutoCompact);
         }
 
+        const wantCatalog = body.returnCatalog !== false;
         sendJson(res, 200, {
           ok: true,
           itemsUpdated: toUpsert.length,
@@ -1069,7 +1084,7 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           needsClassificationCount,
           ocrScanned: 0,
           status: ctx.store.getStatus(),
-          catalog: ctx.store.getState(),
+          ...(wantCatalog ? { catalog: ctx.store.getState() } : {}),
         });
         return;
       }

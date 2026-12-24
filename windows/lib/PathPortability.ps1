@@ -330,6 +330,80 @@ function ConvertTo-HydratedState {
     return $cloned
 }
 
+function ConvertTo-HydratedOp {
+    param(
+        $Op,
+        [string]$CatalogPath
+    )
+    # Deep-clone ONLY this single small op so RawState and hydrated State never share mutable hashtables
+    $cloned = ConvertFrom-SafeJson (ConvertTo-SafeJson $Op)
+    if ([string]::IsNullOrWhiteSpace($CatalogPath)) { return $cloned }
+    if (-not ($cloned -is [System.Collections.IDictionary])) { return $cloned }
+    $type = [string]$cloned['type']
+    $payload = $cloned['payload']
+    if (-not ($payload -is [System.Collections.IDictionary])) { return $cloned }
+
+    if ($type -eq 'ITEMS_UPSERT' -and $payload.ContainsKey('items')) {
+        foreach ($it in (Ensure-ArrayList $payload['items'])) {
+            if (-not ($it -is [System.Collections.IDictionary])) { continue }
+            if ([string]$it['itemType'] -ne 'file') { continue }
+            if ($it['filePath']) {
+                $it['filePath'] = Resolve-PortablePath -StoredPath ([string]$it['filePath']) -CatalogPath $CatalogPath
+            }
+            if ($it['metadata'] -is [System.Collections.IDictionary]) {
+                if ($it['metadata']['sidecarPath']) {
+                    $it['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPath']) -CatalogPath $CatalogPath
+                }
+                if ($it['metadata']['sidecarPdfPath']) {
+                    $it['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
+                }
+            }
+        }
+    } elseif ($type -eq 'ITEM_PATCH' -and ($payload['patch'] -is [System.Collections.IDictionary])) {
+        $patch = $payload['patch']
+        if ($patch['filePath']) {
+            $patch['filePath'] = Resolve-PortablePath -StoredPath ([string]$patch['filePath']) -CatalogPath $CatalogPath
+        }
+        if ($patch['metadata'] -is [System.Collections.IDictionary]) {
+            if ($patch['metadata']['sidecarPath']) {
+                $patch['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$patch['metadata']['sidecarPath']) -CatalogPath $CatalogPath
+            }
+            if ($patch['metadata']['sidecarPdfPath']) {
+                $patch['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$patch['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
+            }
+        }
+    } elseif ($type -eq 'STREAM_RULE_UPSERT' -and ($payload['rule'] -is [System.Collections.IDictionary])) {
+        if ($payload['rule']['rootPath']) {
+            $payload['rule']['rootPath'] = Resolve-PortablePath -StoredPath ([string]$payload['rule']['rootPath']) -CatalogPath $CatalogPath
+        }
+    } elseif ($type -eq 'PATHS_BULK_REPLACE') {
+        if ($payload.ContainsKey('updates')) {
+            foreach ($u in (Ensure-ArrayList $payload['updates'])) {
+                if (-not ($u -is [System.Collections.IDictionary])) { continue }
+                if ($u.ContainsKey('newPath') -and $null -ne $u['newPath']) {
+                    $u['newPath'] = Resolve-PortablePath -StoredPath ([string]$u['newPath']) -CatalogPath $CatalogPath
+                }
+                if ($u.ContainsKey('sidecarPath') -and $null -ne $u['sidecarPath']) {
+                    $u['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$u['sidecarPath']) -CatalogPath $CatalogPath
+                }
+                if ($u.ContainsKey('sidecarPdfPath') -and $null -ne $u['sidecarPdfPath']) {
+                    $u['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$u['sidecarPdfPath']) -CatalogPath $CatalogPath
+                }
+            }
+        }
+        if ($payload.ContainsKey('streamRuleUpdates')) {
+            foreach ($ru in (Ensure-ArrayList $payload['streamRuleUpdates'])) {
+                if (-not ($ru -is [System.Collections.IDictionary])) { continue }
+                if ($ru['rootPath']) {
+                    $ru['rootPath'] = Resolve-PortablePath -StoredPath ([string]$ru['rootPath']) -CatalogPath $CatalogPath
+                }
+            }
+        }
+    }
+
+    return $cloned
+}
+
 function Get-PortabilityStats {
     param($RawState)
     $pItems = 0; $aItems = 0; $pRules = 0; $aRules = 0

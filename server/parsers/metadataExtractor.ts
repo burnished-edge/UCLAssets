@@ -41,6 +41,7 @@ export interface ExtractOptions {
   folderSegments?: string[];
   existingMeta?: ContentMetadata;
   runOcr?: boolean;
+  skipThumbnail?: boolean;
 }
 
 export interface ExtractedAssetInfo {
@@ -287,7 +288,7 @@ export async function extractMetadataAndThumbnail(
     }
   }
 
-  // 3. 4-Tier JPEG Thumbnail Pipeline
+  // 3. 4-Tier JPEG Thumbnail Pipeline (skipped during fast re-tagging)
   let thumbnailId: string | null = null;
   let thumbnailSource: ThumbnailSource = 'fallback';
   let thumbnailNeedsReview = true;
@@ -295,54 +296,57 @@ export async function extractMetadataAndThumbnail(
   // Tier 1: Matching sidecar image or PDF
   const sidecars = findSidecarFiles(filePath);
   if (sidecars.imageSidecar) {
-    try {
-      const raw = fs.readFileSync(sidecars.imageSidecar);
-      const rast = await rasterizeToJpeg(raw, path.extname(sidecars.imageSidecar));
-      thumbnailId = store.saveThumbJpeg(rast.jpegBuffer);
-      thumbnailSource = 'sidecar';
-      thumbnailNeedsReview = rast.lowDetail;
-      metadata.sidecarPath = sidecars.imageSidecar;
-    } catch {
-      // fall through to Tier 2
-    }
+    metadata.sidecarPath = sidecars.imageSidecar;
   }
-
-  // Always preserve sidecar PDF path if present (even when an image thumbnail exists) for text extraction
   if (sidecars.pdfSidecar && !metadata.sidecarPdfPath) {
     metadata.sidecarPdfPath = sidecars.pdfSidecar;
   }
 
-  // Tier 2: Native image OR embedded binary preview
-  if (!thumbnailId) {
-    if (NATIVE_IMAGE_EXTS.has(`.${ext}`)) {
+  if (!options?.skipThumbnail) {
+    if (sidecars.imageSidecar) {
       try {
-        const raw = fs.readFileSync(filePath);
-        const rast = await rasterizeToJpeg(raw, ext);
+        const raw = fs.readFileSync(sidecars.imageSidecar);
+        const rast = await rasterizeToJpeg(raw, path.extname(sidecars.imageSidecar));
         thumbnailId = store.saveThumbJpeg(rast.jpegBuffer);
-        thumbnailSource = 'embedded';
+        thumbnailSource = 'sidecar';
         thumbnailNeedsReview = rast.lowDetail;
       } catch {
-        // fall through
-      }
-    } else if (embeddedPreview) {
-      try {
-        const rast = await rasterizeToJpeg(embeddedPreview);
-        thumbnailId = store.saveThumbJpeg(rast.jpegBuffer);
-        thumbnailSource = 'embedded';
-        thumbnailNeedsReview = rast.lowDetail;
-      } catch {
-        // fall through
+        // fall through to Tier 2
       }
     }
-  }
 
-  // Mark PDF items (or items with a PDF sidecar and no image thumb) for client pdfjs-dist rendering
-  if (!thumbnailId) {
-    if (ext === 'pdf') {
-      metadata.needsPdfThumb = true;
-    } else if (sidecars.pdfSidecar) {
-      metadata.sidecarPdfPath = sidecars.pdfSidecar;
-      metadata.needsPdfThumb = true;
+    // Tier 2: Native image OR embedded binary preview
+    if (!thumbnailId) {
+      if (NATIVE_IMAGE_EXTS.has(`.${ext}`)) {
+        try {
+          const raw = fs.readFileSync(filePath);
+          const rast = await rasterizeToJpeg(raw, ext);
+          thumbnailId = store.saveThumbJpeg(rast.jpegBuffer);
+          thumbnailSource = 'embedded';
+          thumbnailNeedsReview = rast.lowDetail;
+        } catch {
+          // fall through
+        }
+      } else if (embeddedPreview) {
+        try {
+          const rast = await rasterizeToJpeg(embeddedPreview);
+          thumbnailId = store.saveThumbJpeg(rast.jpegBuffer);
+          thumbnailSource = 'embedded';
+          thumbnailNeedsReview = rast.lowDetail;
+        } catch {
+          // fall through
+        }
+      }
+    }
+
+    // Mark PDF items (or items with a PDF sidecar and no image thumb) for client pdfjs-dist rendering
+    if (!thumbnailId) {
+      if (ext === 'pdf') {
+        metadata.needsPdfThumb = true;
+      } else if (sidecars.pdfSidecar) {
+        metadata.sidecarPdfPath = sidecars.pdfSidecar;
+        metadata.needsPdfThumb = true;
+      }
     }
   }
 

@@ -5,7 +5,7 @@ import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import type { ContentItem, FolderTagMode } from '../types/catalog';
 
-const SCAN_BATCH_SIZE = 8;
+const SCAN_BATCH_SIZE = 100;
 
 function fileBaseName(p: string): string {
   const parts = p.split(/[\\/]/);
@@ -43,6 +43,7 @@ export const IndexFolderModal: React.FC<{
     updated: number;
     skippedDuplicates: number;
     currentFile: string;
+    ratePerSec?: number;
     errors: string[];
   } | null>(null);
 
@@ -138,7 +139,9 @@ export const IndexFolderModal: React.FC<{
         let totalAdded = 0;
         let totalUpdated = 0;
         let totalSkipped = 0;
+        let lastOpCount = 0;
         const allErrors: string[] = [...disc.errors];
+        const scanStartMs = Date.now();
 
         setProgress({
           processed: 0,
@@ -168,14 +171,19 @@ export const IndexFolderModal: React.FC<{
             staticTags,
             skipDuplicates,
             discoveredEntries: batch,
+            returnCatalog: false,
+            deferCompact: true,
           });
           if (!mountedRef.current) return;
 
           totalAdded += res.added;
           totalUpdated += res.updated;
           totalSkipped += res.skippedDuplicates;
+          lastOpCount = res.status?.opCount ?? lastOpCount;
           if (res.errors?.length) allErrors.push(...res.errors);
           processed = Math.min(disc.totalFiles, i + batch.length);
+          const elapsedSec = Math.max(0.1, (Date.now() - scanStartMs) / 1000);
+          const ratePerSec = Math.round((processed / elapsedSec) * 10) / 10;
 
           setProgress({
             processed,
@@ -184,9 +192,22 @@ export const IndexFolderModal: React.FC<{
             updated: totalUpdated,
             skippedDuplicates: totalSkipped,
             currentFile: fileBaseName(batch[batch.length - 1].filePath),
+            ratePerSec,
             errors: [...allErrors],
           });
+        }
 
+        if (!mountedRef.current) return;
+
+        // Refresh catalog ONCE after all batches complete (eliminates O(N^2) serialization & search rebuilds)
+        if (totalAdded > 0 || totalUpdated > 0) {
+          if (lastOpCount > 40) {
+            try {
+              await api.compact(false);
+            } catch {
+              // non-fatal if another peer holds compact lock
+            }
+          }
           await refreshCatalog();
         }
 
@@ -215,6 +236,7 @@ export const IndexFolderModal: React.FC<{
         }
       } catch (err) {
         if (!mountedRef.current) return;
+        await refreshCatalog().catch(() => {});
         addToast(err instanceof Error ? err.message : String(err), 'error');
         setPhase('idle');
       }
@@ -426,6 +448,7 @@ export const IndexFolderModal: React.FC<{
                   </span>
                 </span>
                 <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {progress.ratePerSec && progress.ratePerSec > 0 ? `${progress.ratePerSec} files/s · ` : ''}
                   {Math.round((progress.processed / Math.max(1, progress.total)) * 100)}%
                 </span>
               </div>

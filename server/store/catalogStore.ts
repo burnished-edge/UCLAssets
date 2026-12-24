@@ -723,7 +723,8 @@ export class CatalogStore extends EventEmitter {
   public appendOp<T = Record<string, unknown>>(
     type: CatalogOpType,
     payload: T,
-    author = this.getUsername()
+    author = this.getUsername(),
+    skipAutoCompact = false
   ): CatalogOp<T> {
     if (!this.connected || !this.catalogPath) {
       throw new Error('No shared catalog is currently connected.');
@@ -770,7 +771,9 @@ export class CatalogStore extends EventEmitter {
     }
 
     this.sync();
-    this.compactIfNeeded();
+    if (!skipAutoCompact) {
+      this.compactIfNeeded();
+    }
     return op;
   }
 

@@ -353,6 +353,8 @@ export interface ScanOptions {
   skipDuplicates?: boolean;
   updateExisting?: boolean;
   discoveredEntries?: DiscoveredFileEntry[];
+  returnCatalog?: boolean;
+  deferCompact?: boolean;
 }
 
 export interface ScanResult {

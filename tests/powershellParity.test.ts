@@ -100,7 +100,16 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(startPs1).toContain('running.json');
     expect(startPs1).toContain('ClosingRequestedUtc');
     expect(startPs1).toContain('PathPortability.ps1');
+    expect(startPs1).toContain('ParallelWorker.ps1');
+    expect(startPs1).toContain('Close-WorkerPool');
     expect(startPs1).toContain('AecTaxonomy.ps1');
+
+    const parallelPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'ParallelWorker.ps1'), 'utf8');
+    expect(parallelPs1).toContain('CreateRunspacePool');
+    expect(parallelPs1).toContain('ConcurrentQueue');
+    expect(parallelPs1).toContain('ConcurrentBag');
+    expect(parallelPs1).toContain('Invoke-ParallelAssetExtraction');
+    expect(parallelPs1).toContain('Get-IndexingWorkerCount');
 
     const pathPort = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'PathPortability.ps1'), 'utf8');
     expect(pathPort).toContain('Resolve-MappedDriveToUnc');
@@ -108,16 +117,26 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(pathPort).toContain('ConvertTo-PortablePath');
     expect(pathPort).toContain('Resolve-PortablePath');
     expect(pathPort).toContain('ConvertTo-HydratedState');
+    expect(pathPort).toContain('ConvertTo-HydratedOp');
     expect(pathPort).toContain('Get-PortabilityStats');
 
     const catalogStorePs1 = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'CatalogStore.ps1'), 'utf8');
     expect(catalogStorePs1).toContain('ConvertTo-DehydratedOpPayload');
     expect(catalogStorePs1).toContain('Write-PortableConfigFile');
     expect(catalogStorePs1).toContain('streamRuleUpdates');
+    expect(catalogStorePs1).toContain('IncrementalHydrate');
+    expect(catalogStorePs1).toContain('SkipAutoCompact');
+    expect(catalogStorePs1).toContain('Write-ContentAddressedBytes');
 
     const aecParsers = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'AecParsers.ps1'), 'utf8');
     expect(aecParsers).toContain('Array]::IndexOf');
     expect(aecParsers).toContain('Buffer]::BlockCopy');
+    expect(aecParsers).toContain('BufferedStream');
+    expect(aecParsers).toContain('Get-DirFileMap');
+    expect(aecParsers).toContain('Get-AncestorDbPathsForDir');
+    expect(aecParsers).toContain('Find-SidecarsForFile');
+    expect(aecParsers).toContain('SkipThumbnail');
+    expect(aecParsers).not.toContain('Get-Command Invoke-TaxonomyAutoTagging');
     expect(aecParsers).toContain('Invoke-WindowsOcrOnImage');
     expect(aecParsers).toContain('Parse-TypeCatalogTxt');
     expect(aecParsers).toContain('Parse-DynamoSidecarJson');
@@ -130,6 +149,9 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(aecTax).toContain('Reset-AecTaxonomyOverride');
     expect(aecTax).toContain('Invoke-TaxonomyAutoTagging');
     expect(aecTax).toContain('Merge-AutoTagsWithSuppression');
+    expect(aecTax).toContain('New-CompiledTaxonomy');
+    expect(aecTax).toContain('Test-CompiledTaxonomyRule');
+    expect(aecTax).toContain('New-NormalizedSearchText');
 
     const psIndexer = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'IndexerAndStream.ps1'), 'utf8');
     expect(psIndexer).toContain('.uclassets.json');
@@ -139,6 +161,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(psIndexer).toContain('Merge-AutoTagsWithSuppression');
     expect(psIndexer).toContain('Get-PathReplacePreviewDetailed');
     expect(psIndexer).toContain('Invoke-ConvertCatalogToPortable');
+    expect(psIndexer).toContain('Invoke-ParallelAssetExtraction');
+    expect(psIndexer).toContain('Invoke-RetagChannelItems');
 
     expect(fs.existsSync(path.join(ROOT, 'data', 'aec-taxonomy.default.json'))).toBe(true);
 

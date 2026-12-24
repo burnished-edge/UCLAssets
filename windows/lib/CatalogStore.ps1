@@ -889,7 +889,7 @@ function Get-CatalogStatus {
 }
 
 function Apply-OpFileIfUnseen {
-    param($Ctx, [string]$OpsDir, [string]$FileName)
+    param($Ctx, [string]$OpsDir, [string]$FileName, [bool]$IncrementalHydrate = $false)
     $full = [System.IO.Path]::Combine($OpsDir, $FileName)
     try {
         $raw = Read-Utf8Text $full
@@ -909,6 +909,10 @@ function Apply-OpFileIfUnseen {
     $opId = [string]$op['opId']
     if (-not $opId -or $Ctx.AppliedOpIds.ContainsKey($opId)) { return $false }
     Invoke-ApplyCatalogOp -State $Ctx.RawState -Op $op
+    if ($IncrementalHydrate) {
+        $hydratedOp = ConvertTo-HydratedOp -Op $op -CatalogPath ([string]$Ctx.CatalogPath)
+        Invoke-ApplyCatalogOp -State $Ctx.State -Op $hydratedOp
+    }
     $Ctx.AppliedOpIds[$opId] = $true
     return $true
 }
@@ -921,6 +925,7 @@ function Sync-CatalogStore {
     $snapFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'snapshot.json')
     $opsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'ops')
     $changed = $ForceReset
+    $didFullReset = $false
 
     $sig = 'none'
     if ([System.IO.File]::Exists($snapFile)) {
@@ -962,6 +967,7 @@ function Sync-CatalogStore {
         $Ctx.LastFilenameApplied = ''
         $Ctx.LastSnapshotSig = $sig
         $changed = $true
+        $didFullReset = $true
     }
 
     $opFiles = New-Object System.Collections.ArrayList
@@ -993,12 +999,14 @@ function Sync-CatalogStore {
         $Ctx.ProcessedFiles = @{}
         $Ctx.LastFilenameApplied = ''
         foreach ($f in $opFiles) {
-            [void](Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f)
+            [void](Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f -IncrementalHydrate $false)
         }
         $changed = $true
+        $didFullReset = $true
     } elseif ($unseen.Count -gt 0) {
+        $incHydrate = (-not $didFullReset)
         foreach ($f in $unseen) {
-            if (Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f) { $changed = $true }
+            if (Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f -IncrementalHydrate $incHydrate) { $changed = $true }
         }
     }
 
@@ -1006,11 +1014,18 @@ function Sync-CatalogStore {
         foreach ($chObj in $Ctx.RawState['channels'].psbase.Values) {
             Normalize-ChannelObject -Channel $chObj
         }
+        if (-not $didFullReset -and ($Ctx.State['channels'] -is [System.Collections.IDictionary])) {
+            foreach ($chObj in $Ctx.State['channels'].psbase.Values) {
+                Normalize-ChannelObject -Channel $chObj
+            }
+        }
     }
 
     $Ctx.LastSyncedAt = [DateTime]::UtcNow.ToString('o')
     if ($changed) {
-        $Ctx.State = ConvertTo-HydratedState -RawState $Ctx.RawState -CatalogPath ([string]$Ctx.CatalogPath)
+        if ($didFullReset) {
+            $Ctx.State = ConvertTo-HydratedState -RawState $Ctx.RawState -CatalogPath ([string]$Ctx.CatalogPath)
+        }
         $Ctx.Revision += 1
     }
     return $changed
@@ -1113,7 +1128,7 @@ function ConvertTo-DehydratedOpPayload {
 }
 
 function Add-CatalogOp {
-    param($Ctx, [string]$Type, $Payload, [string]$Author = $env:USERNAME)
+    param($Ctx, [string]$Type, $Payload, [string]$Author = $env:USERNAME, [bool]$SkipAutoCompact = $false)
     if (-not $Ctx.Connected -or -not $Ctx.CatalogPath) { throw 'No shared catalog connected.' }
     if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
     if ([string]::IsNullOrWhiteSpace($Author)) { $Author = 'user' }
@@ -1153,7 +1168,7 @@ function Add-CatalogOp {
     [System.IO.File]::Move($tmpFile, $finalFile)
 
     Sync-CatalogStore -Ctx $Ctx | Out-Null
-    if ($Ctx.OpCount -gt $script:AutoCompactThreshold) {
+    if (-not $SkipAutoCompact -and $Ctx.OpCount -gt $script:AutoCompactThreshold) {
         Invoke-CompactCatalog -Ctx $Ctx -Force $false | Out-Null
     }
     return $op
@@ -1229,6 +1244,24 @@ function Invoke-CompactCatalog {
     }
 }
 
+function Write-ContentAddressedBytes {
+    param([string]$TargetPath, [byte[]]$Bytes)
+    if ([System.IO.File]::Exists($TargetPath)) { return }
+    $dir = [System.IO.Path]::GetDirectoryName($TargetPath)
+    if (-not [System.IO.Directory]::Exists($dir)) {
+        try { [void][System.IO.Directory]::CreateDirectory($dir) } catch {}
+    }
+    $tmp = [System.IO.Path]::Combine($dir, ".tmp_$([Guid]::NewGuid().ToString('N').Substring(0,8)).tmp")
+    try {
+        [System.IO.File]::WriteAllBytes($tmp, $Bytes)
+        [System.IO.File]::Move($tmp, $TargetPath)
+    } catch {
+        try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch {}
+        # If another parallel worker wrote the exact same content-addressed SHA-256 thumb concurrently, ignore cleanly
+        if (-not [System.IO.File]::Exists($TargetPath)) { throw }
+    }
+}
+
 function Save-ThumbJpegBytes {
     param($Ctx, [byte[]]$JpegBytes)
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -1241,12 +1274,12 @@ function Save-ThumbJpegBytes {
 
     $localThumb = [System.IO.Path]::Combine($Ctx.Config['localCacheDir'], 'thumbs', "$hash.jpg")
     if (-not [System.IO.File]::Exists($localThumb)) {
-        Write-AtomicBytes $localThumb $JpegBytes
+        try { Write-ContentAddressedBytes $localThumb $JpegBytes } catch {}
     }
     if ($Ctx.Connected -and $Ctx.CatalogPath -and -not $Ctx.ReadOnly) {
         $sharedThumb = [System.IO.Path]::Combine($Ctx.CatalogPath, 'thumbs', "$hash.jpg")
         if (-not [System.IO.File]::Exists($sharedThumb)) {
-            try { Write-AtomicBytes $sharedThumb $JpegBytes } catch {}
+            try { Write-ContentAddressedBytes $sharedThumb $JpegBytes } catch {}
         }
     }
     return $hash

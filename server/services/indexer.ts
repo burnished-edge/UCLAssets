@@ -296,34 +296,65 @@ export async function indexPathsIntoChannel(
     errors = discovered.errors;
   }
 
-  const toUpsert: ContentItem[] = [];
-  let added = 0;
-  let updated = 0;
+  const workItems: Array<{
+    cand: DiscoveredFileEntry;
+    norm: string;
+    existing: ContentItem | undefined;
+  }> = [];
   let skippedDuplicates = 0;
-  const now = new Date().toISOString();
+  const seenNorm = new Set<string>();
 
   for (const cand of candidates) {
     const norm = normalizeComparePath(cand.filePath);
     const existing = existingByPath.get(norm);
-    if (existing && skipDuplicates && !options.updateExisting) {
+    if ((existing && skipDuplicates && !options.updateExisting) || seenNorm.has(norm)) {
       skippedDuplicates += 1;
       continue;
     }
+    seenNorm.add(norm);
+    workItems.push({ cand, norm, existing });
+  }
 
-    let st: fs.Stats;
-    try {
-      st = fs.statSync(cand.filePath);
-    } catch (err) {
-      errors.push(`Cannot stat ${cand.filePath}: ${String(err)}`);
-      continue;
+  const concurrency = Math.max(2, Math.min(8, workItems.length || 1));
+  const results = new Array<{
+    st: fs.Stats;
+    extracted: Awaited<ReturnType<typeof extractMetadataAndThumbnail>>;
+  } | null>(workItems.length).fill(null);
+  let nextIdx = 0;
+
+  const workerFn = async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= workItems.length) break;
+      const { cand, existing } = workItems[idx];
+      let st: fs.Stats;
+      try {
+        st = fs.statSync(cand.filePath);
+      } catch (err) {
+        errors.push(`Cannot stat ${cand.filePath}: ${String(err)}`);
+        continue;
+      }
+      const extracted = await extractMetadataAndThumbnail(cand.filePath, store, {
+        profile: channelProfile,
+        taxonomy: activeTaxonomy,
+        folderSegments: cand.relSegments,
+        existingMeta: existing?.metadata,
+      });
+      results[idx] = { st, extracted };
     }
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => workerFn()));
 
-    const extracted = await extractMetadataAndThumbnail(cand.filePath, store, {
-      profile: channelProfile,
-      taxonomy: activeTaxonomy,
-      folderSegments: cand.relSegments,
-      existingMeta: existing?.metadata,
-    });
+  const toUpsert: ContentItem[] = [];
+  let added = 0;
+  let updated = 0;
+  const now = new Date().toISOString();
+
+  for (let idx = 0; idx < workItems.length; idx++) {
+    const resItem = results[idx];
+    if (!resItem) continue;
+    const { cand, norm, existing } = workItems[idx];
+    const { st, extracted } = resItem;
     const folderTags = buildFolderTags(cand.relSegments, mode, depthMap);
     const ext = path.extname(cand.filePath).replace(/^\./, '').toLowerCase();
     const displayName = path.basename(cand.filePath, path.extname(cand.filePath));
@@ -388,8 +419,9 @@ export async function indexPathsIntoChannel(
   }
 
   // Write in chunks of 250 items per op so op files stay nimble
+  const skipAutoCompact = Boolean(options.deferCompact);
   for (let i = 0; i < toUpsert.length; i += 250) {
-    store.appendOp('ITEMS_UPSERT', { items: toUpsert.slice(i, i + 250) });
+    store.appendOp('ITEMS_UPSERT', { items: toUpsert.slice(i, i + 250) }, undefined, skipAutoCompact);
   }
 
   return {

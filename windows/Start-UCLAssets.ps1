@@ -141,6 +141,7 @@ try {
     . (Join-Path $ScriptDir 'lib\AecParsers.ps1')
     . (Join-Path $ScriptDir 'lib\PatAndFormats.ps1')
     . (Join-Path $ScriptDir 'lib\IndexerAndStream.ps1')
+    . (Join-Path $ScriptDir 'lib\ParallelWorker.ps1')
     . (Join-Path $ScriptDir 'lib\ShortcutInstaller.ps1')
     . (Join-Path $ScriptDir 'lib\HttpServer.ps1')
 
@@ -214,6 +215,7 @@ try {
     }
 
     $ctx = New-CatalogStoreContext -AppRoot $AppRoot
+    $ctx['ScriptDir'] = $ScriptDir
     $token = [Guid]::NewGuid().ToString('N')
 
     # Bind TcpListener strictly to loopback 127.0.0.1 ephemeral port (zero netsh URL ACLs, zero UAC)
@@ -300,6 +302,9 @@ try {
         while ($listener.Pending()) {
             $client = $listener.AcceptTcpClient()
             Invoke-HandleHttpClient -Client $client -Ctx $ctx -Token $token -WebDir $WebDir -Port $port -OnOpenDragTray $openDragTray -OnQuit $onQuit -OnActivity $onActivity -OnClosing $onClosing
+            if ($script:ClientEverConnected -and $null -eq $script:ClosingRequestedUtc) {
+                $script:LastClientSeenUtc = [DateTime]::UtcNow
+            }
         }
 
         if ($null -ne $script:ClosingRequestedUtc) {
@@ -346,6 +351,9 @@ try {
     } catch {}
     exit 1
 } finally {
+    if ($null -ne $ctx) {
+        try { Close-WorkerPool -Ctx $ctx } catch {}
+    }
     if ($null -ne $notify) {
         try {
             $notify.Visible = $false

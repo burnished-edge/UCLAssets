@@ -118,7 +118,9 @@ export const api = {
       body: JSON.stringify({ palettes }),
     }),
   scanPaths: (options: ScanOptions) =>
-    apiRequest<ScanResult & { status: CatalogStatus; catalog: CatalogState }>('/api/index/scan', {
+    apiRequest<
+      Omit<ScanResult, 'items'> & { items?: ScanResult['items']; status: CatalogStatus; catalog?: CatalogState }
+    >('/api/index/scan', {
       method: 'POST',
       body: JSON.stringify(options),
     }),
@@ -403,19 +405,32 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ reset: true }),
     }),
-  retagChannel: (channelId: string, runOcr = false) =>
-    apiRequest<{
+  retagChannel: (
+    channelId: string,
+    opts:
+      | boolean
+      | {
+          runOcr?: boolean;
+          itemIds?: string[];
+          returnCatalog?: boolean;
+          deferCompact?: boolean;
+          forceReparse?: boolean;
+        } = false
+  ) => {
+    const payload = typeof opts === 'boolean' ? { runOcr: opts } : opts;
+    return apiRequest<{
       ok: boolean;
       itemsUpdated: number;
       tagsAdded: number;
       needsClassificationCount: number;
       ocrScanned: number;
       status: CatalogStatus;
-      catalog: CatalogState;
+      catalog?: CatalogState;
     }>(`/api/channels/${encodeURIComponent(channelId)}/retag`, {
       method: 'POST',
-      body: JSON.stringify({ runOcr }),
-    }),
+      body: JSON.stringify(payload),
+    });
+  },
   saveItemExtractedText: (
     itemId: string,
     payload: {
