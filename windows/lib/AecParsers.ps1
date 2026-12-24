@@ -248,6 +248,23 @@ function Read-CfbfNamedStreams {
     return $results
 }
 
+$script:RevitPartAtomTagMap = @{
+    'Family'                  = 'revitFamily'
+    'Type'                    = 'revitType'
+    'Category'                = 'revitCategory'
+    'VIEWS___Classification'  = 'revitClassification'
+    'Sheet_Number'            = 'revitSheetNumber'
+    'Sheet_Name'              = 'revitSheetName'
+    'Detail_Number'           = 'revitDetailNumber'
+    'Manufacturer'            = 'revitManufacturer'
+    'Model'                   = 'revitModel'
+    'Description'             = 'revitDescription'
+    'Assembly_Code'           = 'revitAssemblyCode'
+    'Keynote'                 = 'revitKeynote'
+    'URL'                     = 'revitUrl'
+    'Host'                    = 'revitHostType'
+}
+
 function Parse-RevitMetadataAndPreview {
     param(
         [string]$FilePath,
@@ -316,75 +333,172 @@ function Parse-RevitMetadataAndPreview {
         }
 
         if ($xmlText) {
-            if (-not $meta['revitVersion'] -and $xmlText -match '<A:product-version>([^<]+)</A:product-version>') {
-                if ($matches[1] -match '\b(20\d{2})\b') { $meta['revitVersion'] = $matches[1] }
-            }
-            if ($xmlText -match 'rel="design-2d"') { $meta['revitDesignDimension'] = '2d' }
-            elseif ($xmlText -match 'rel="design-3d"') { $meta['revitDesignDimension'] = '3d' }
-            foreach ($pair in @(
-                @('Family', 'revitFamily'),
-                @('Type', 'revitType'),
-                @('Category', 'revitCategory'),
-                @('VIEWS___Classification', 'revitClassification'),
-                @('Sheet_Number', 'revitSheetNumber'),
-                @('Sheet_Name', 'revitSheetName'),
-                @('Detail_Number', 'revitDetailNumber'),
-                @('Manufacturer', 'revitManufacturer'),
-                @('Model', 'revitModel'),
-                @('Description', 'revitDescription'),
-                @('Assembly_Code', 'revitAssemblyCode'),
-                @('Keynote', 'revitKeynote'),
-                @('URL', 'revitUrl'),
-                @('Host', 'revitHostType')
-            )) {
-                $tag = $pair[0]; $field = $pair[1]
-                if ($xmlText -match "<$tag(?:\s[^>]*)?>([^<]+)</$tag>") {
-                    $meta[$field] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
-                }
-            }
-            if (-not $meta['revitCategory'] -and $xmlText -match '<category>\s*<term>([^<]+)</term>') {
-                $meta['revitCategory'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
-            }
-            if ($xmlText -match '<OmniClass_Title(?:\s[^>]*)?>([^<]+)</OmniClass_Title>') {
-                $meta['revitOmniClass'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
-            } elseif ($xmlText -match '<OmniClass_Number(?:\s[^>]*)?>([^<]+)</OmniClass_Number>') {
-                $meta['revitOmniClass'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
-            }
-            if (-not $meta['revitHostType'] -and $xmlText -match '<Placement(?:\s[^>]*)?>([^<]+)</Placement>') {
-                $meta['revitHostType'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
-            }
-
             $typeList = New-Object System.Collections.ArrayList
             $seenTypes = @{}
-            $partMatches = [regex]::Matches($xmlText, '<A:part\b[^>]*>[\s\S]*?<A:title>([^<]+)</A:title>', 'IgnoreCase')
-            foreach ($pm in $partMatches) {
-                $tn = [System.Net.WebUtility]::HtmlDecode($pm.Groups[1].Value.Trim())
-                if ($tn -and -not $seenTypes.ContainsKey($tn.ToLowerInvariant())) {
-                    $seenTypes[$tn.ToLowerInvariant()] = $true
-                    [void]$typeList.Add($tn)
-                }
-            }
-            if ($typeList.Count -gt 0) { $meta['revitTypes'] = $typeList }
-
-            $matMatches = [regex]::Matches($xmlText, '<([A-Za-z0-9_:-]*(?:Material|Finish)[A-Za-z0-9_:-]*)(?:\s[^>]*)?>([^<]+)</\1>', 'IgnoreCase')
             $seenMats = @{}
-            foreach ($mm in $matMatches) {
-                $mv = [System.Net.WebUtility]::HtmlDecode($mm.Groups[2].Value.Trim())
-                if ($mv -and -not $seenMats.ContainsKey($mv.ToLowerInvariant())) {
-                    $seenMats[$mv.ToLowerInvariant()] = $true
-                    [void]$extraMaterials.Add($mv)
+            $extraTagTexts = New-Object System.Collections.ArrayList
+            $xmlParsedOk = $false
+
+            try {
+                $xSettings = New-Object System.Xml.XmlReaderSettings
+                $xSettings.DtdProcessing = [System.Xml.DtdProcessing]::Ignore
+                $xSettings.CheckCharacters = $false
+                $xSettings.IgnoreComments = $true
+                $xSettings.IgnoreWhitespace = $true
+                $xSettings.IgnoreProcessingInstructions = $true
+                $xSr = New-Object System.IO.StringReader($xmlText)
+                $xr = [System.Xml.XmlReader]::Create($xSr, $xSettings)
+                try {
+                    $inPartDepth = -1
+                    $inCatDepth = -1
+                    $capKind = $null
+                    $capKey = $null
+                    $capDepth = -1
+                    $capText = ''
+
+                    while ($xr.Read()) {
+                        $nt = $xr.NodeType
+                        if ($nt -eq [System.Xml.XmlNodeType]::Element) {
+                            # Nested child element inside a candidate leaf cancels leaf capture
+                            if ($capDepth -ge 0) { $capDepth = -1; $capKind = $null }
+
+                            $loc = $xr.LocalName
+                            $depth = $xr.Depth
+                            $isEmpty = $xr.IsEmptyElement
+
+                            if ($loc -eq 'link' -and -not $meta['revitDesignDimension']) {
+                                $relAttr = $xr.GetAttribute('rel')
+                                if ($relAttr -eq 'design-2d') { $meta['revitDesignDimension'] = '2d' }
+                                elseif ($relAttr -eq 'design-3d') { $meta['revitDesignDimension'] = '3d' }
+                            }
+
+                            if ($isEmpty) { continue }
+
+                            if ($loc -eq 'part' -and $xr.Prefix -eq 'A') {
+                                $inPartDepth = $depth
+                            } elseif ($loc -eq 'category') {
+                                $inCatDepth = $depth
+                            } elseif ($loc -eq 'product-version' -and -not $meta['revitVersion']) {
+                                $capKind = 'ver'; $capDepth = $depth; $capText = ''
+                            } elseif ($inPartDepth -ge 0 -and $loc -eq 'title') {
+                                $capKind = 'partTitle'; $capDepth = $depth; $capText = ''
+                            } elseif ($inCatDepth -ge 0 -and $loc -eq 'term' -and -not $meta['revitCategory']) {
+                                $capKind = 'meta'; $capKey = 'revitCategory'; $capDepth = $depth; $capText = ''
+                            } elseif ($script:RevitPartAtomTagMap.ContainsKey($loc)) {
+                                $fKey = $script:RevitPartAtomTagMap[$loc]
+                                if (-not $meta[$fKey]) {
+                                    $capKind = 'meta'; $capKey = $fKey; $capDepth = $depth; $capText = ''
+                                }
+                            } elseif ($loc -eq 'OmniClass_Title') {
+                                $capKind = 'omniTitle'; $capDepth = $depth; $capText = ''
+                            } elseif ($loc -eq 'OmniClass_Number' -and -not $meta['revitOmniClass']) {
+                                $capKind = 'meta'; $capKey = 'revitOmniClass'; $capDepth = $depth; $capText = ''
+                            } elseif ($loc -eq 'Placement' -and -not $meta['revitHostType']) {
+                                $capKind = 'meta'; $capKey = 'revitHostType'; $capDepth = $depth; $capText = ''
+                            } elseif ($loc -eq 'Assembly_Description' -or $loc -eq 'Type_Comments' -or $loc -eq 'Fire_Rating') {
+                                $capKind = 'extraText'; $capDepth = $depth; $capText = ''
+                            } elseif ($loc.IndexOf('Material', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $loc.IndexOf('Finish', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                                $capKind = 'mat'; $capDepth = $depth; $capText = ''
+                            }
+                        } elseif ($nt -eq [System.Xml.XmlNodeType]::Text -or $nt -eq [System.Xml.XmlNodeType]::CDATA) {
+                            if ($capDepth -ge 0 -and $xr.Depth -eq ($capDepth + 1)) {
+                                $capText += $xr.Value
+                            }
+                        } elseif ($nt -eq [System.Xml.XmlNodeType]::EndElement) {
+                            $depth = $xr.Depth
+                            if ($capDepth -ge 0 -and $depth -eq $capDepth) {
+                                $val = $capText.Trim()
+                                if ($val) {
+                                    if ($capKind -eq 'meta') {
+                                        if (-not $meta[$capKey]) { $meta[$capKey] = $val }
+                                    } elseif ($capKind -eq 'omniTitle') {
+                                        $meta['revitOmniClass'] = $val
+                                    } elseif ($capKind -eq 'ver') {
+                                        if (-not $meta['revitVersion'] -and $val -match '\b(20\d{2})\b') { $meta['revitVersion'] = $matches[1] }
+                                    } elseif ($capKind -eq 'partTitle') {
+                                        $tLow = $val.ToLowerInvariant()
+                                        if (-not $seenTypes.ContainsKey($tLow)) {
+                                            $seenTypes[$tLow] = $true
+                                            [void]$typeList.Add($val)
+                                        }
+                                    } elseif ($capKind -eq 'mat') {
+                                        $mLow = $val.ToLowerInvariant()
+                                        if (-not $seenMats.ContainsKey($mLow)) {
+                                            $seenMats[$mLow] = $true
+                                            [void]$extraMaterials.Add($val)
+                                        }
+                                    } elseif ($capKind -eq 'extraText') {
+                                        [void]$extraTagTexts.Add($val)
+                                    }
+                                }
+                                $capDepth = -1; $capKind = $null; $capKey = $null; $capText = ''
+                            }
+                            if ($inPartDepth -ge 0 -and $depth -le $inPartDepth) { $inPartDepth = -1 }
+                            if ($inCatDepth -ge 0 -and $depth -le $inCatDepth) { $inCatDepth = -1 }
+                        }
+                    }
+                    $xmlParsedOk = $true
+                } finally {
+                    $xr.Dispose()
+                    $xSr.Dispose()
+                }
+            } catch {
+                $xmlParsedOk = $false
+            }
+
+            if (-not $xmlParsedOk) {
+                if (-not $meta['revitVersion'] -and $xmlText -match '<A:product-version>([^<]+)</A:product-version>') {
+                    if ($matches[1] -match '\b(20\d{2})\b') { $meta['revitVersion'] = $matches[1] }
+                }
+                if ($xmlText -match 'rel="design-2d"') { $meta['revitDesignDimension'] = '2d' }
+                elseif ($xmlText -match 'rel="design-3d"') { $meta['revitDesignDimension'] = '3d' }
+                foreach ($tag in $script:RevitPartAtomTagMap.psbase.Keys) {
+                    $field = $script:RevitPartAtomTagMap[$tag]
+                    if (-not $meta[$field] -and $xmlText -match "<$tag(?:\s[^>]*)?>([^<]+)</$tag>") {
+                        $meta[$field] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+                    }
+                }
+                if (-not $meta['revitCategory'] -and $xmlText -match '<category>\s*<term>([^<]+)</term>') {
+                    $meta['revitCategory'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+                }
+                if ($xmlText -match '<OmniClass_Title(?:\s[^>]*)?>([^<]+)</OmniClass_Title>') {
+                    $meta['revitOmniClass'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+                } elseif (-not $meta['revitOmniClass'] -and $xmlText -match '<OmniClass_Number(?:\s[^>]*)?>([^<]+)</OmniClass_Number>') {
+                    $meta['revitOmniClass'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+                }
+                if (-not $meta['revitHostType'] -and $xmlText -match '<Placement(?:\s[^>]*)?>([^<]+)</Placement>') {
+                    $meta['revitHostType'] = [System.Net.WebUtility]::HtmlDecode($matches[1].Trim())
+                }
+                $partMatches = [regex]::Matches($xmlText, '<A:part\b[^>]*>[\s\S]*?<A:title>([^<]+)</A:title>', 'IgnoreCase')
+                foreach ($pm in $partMatches) {
+                    $tn = [System.Net.WebUtility]::HtmlDecode($pm.Groups[1].Value.Trim())
+                    if ($tn -and -not $seenTypes.ContainsKey($tn.ToLowerInvariant())) {
+                        $seenTypes[$tn.ToLowerInvariant()] = $true
+                        [void]$typeList.Add($tn)
+                    }
+                }
+                $matMatches = [regex]::Matches($xmlText, '<([A-Za-z0-9_:-]*(?:Material|Finish)[A-Za-z0-9_:-]*)(?:\s[^>]*)?>([^<]+)</\1>', 'IgnoreCase')
+                foreach ($mm in $matMatches) {
+                    $mv = [System.Net.WebUtility]::HtmlDecode($mm.Groups[2].Value.Trim())
+                    if ($mv -and -not $seenMats.ContainsKey($mv.ToLowerInvariant())) {
+                        $seenMats[$mv.ToLowerInvariant()] = $true
+                        [void]$extraMaterials.Add($mv)
+                    }
+                }
+                foreach ($extraTag in @('Assembly_Description', 'Type_Comments', 'Fire_Rating')) {
+                    if ($xmlText -match "<$extraTag(?:\s[^>]*)?>([^<]+)</$extraTag>") {
+                        [void]$extraTagTexts.Add([System.Net.WebUtility]::HtmlDecode($matches[1].Trim()))
+                    }
                 }
             }
+
+            if ($typeList.Count -gt 0) { $meta['revitTypes'] = $typeList }
 
             $textParts = New-Object System.Collections.ArrayList
             foreach ($fk in @('revitFamily', 'revitCategory', 'revitManufacturer', 'revitModel', 'revitDescription', 'revitAssemblyCode', 'revitKeynote', 'revitUrl', 'revitOmniClass')) {
                 if ($meta[$fk]) { [void]$textParts.Add([string]$meta[$fk]) }
             }
-            foreach ($extraTag in @('Assembly_Description', 'Type_Comments', 'Fire_Rating')) {
-                if ($xmlText -match "<$extraTag(?:\s[^>]*)?>([^<]+)</$extraTag>") {
-                    [void]$textParts.Add([System.Net.WebUtility]::HtmlDecode($matches[1].Trim()))
-                }
-            }
+            foreach ($et in $extraTagTexts) { [void]$textParts.Add([string]$et) }
             foreach ($tn in $typeList) { [void]$textParts.Add([string]$tn) }
             foreach ($mv in $extraMaterials) { [void]$textParts.Add([string]$mv) }
             if ($textParts.Count -gt 0) {
@@ -542,16 +656,55 @@ foreach ($enc in [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()) {
 
 $script:DirFileCache = @{}
 $script:AncestorDbCache = @{}
+$script:SharedDirFileCache = $null
+$script:SharedAncestorDbCache = $null
+$script:SharedMetadataDbCache = $null
+
+function Set-SharedParserCaches {
+    param($Caches)
+    if ($Caches -is [System.Collections.IDictionary]) {
+        $script:SharedDirFileCache = $Caches['dirFiles']
+        $script:SharedAncestorDbCache = $Caches['ancestorDbs']
+        $script:SharedMetadataDbCache = $Caches['metadataDbs']
+    } else {
+        $script:SharedDirFileCache = $null
+        $script:SharedAncestorDbCache = $null
+        $script:SharedMetadataDbCache = $null
+    }
+}
 
 function Clear-ParserCaches {
     $script:DirFileCache.Clear()
     $script:AncestorDbCache.Clear()
+    if ($null -ne $script:SharedDirFileCache) { $script:SharedDirFileCache.Clear() }
+    if ($null -ne $script:SharedAncestorDbCache) { $script:SharedAncestorDbCache.Clear() }
 }
 
 function Get-DirFileMap {
     param([string]$DirPath)
     if ([string]::IsNullOrWhiteSpace($DirPath)) { return $null }
     $key = $DirPath.ToLowerInvariant()
+    if ($null -ne $script:SharedDirFileCache) {
+        $cachedVal = $null
+        if ($script:SharedDirFileCache.TryGetValue($key, [ref]$cachedVal)) {
+            if ($cachedVal -eq '__MISSING__') { return $null }
+            return $cachedVal
+        }
+        if (-not [System.IO.Directory]::Exists($DirPath)) {
+            $script:SharedDirFileCache[$key] = '__MISSING__'
+            return $null
+        }
+        $map = @{}
+        try {
+            foreach ($f in [System.IO.Directory]::GetFiles($DirPath)) {
+                $bn = [System.IO.Path]::GetFileName($f).ToLowerInvariant()
+                $map[$bn] = $f
+            }
+        } catch {}
+        $script:SharedDirFileCache[$key] = $map
+        return $map
+    }
+
     if ($script:DirFileCache.ContainsKey($key)) {
         return $script:DirFileCache[$key]
     }
@@ -584,10 +737,20 @@ function Find-FileInDirCache {
 function ConvertTo-ThumbJpegBytes {
     param([byte[]]$InputBytes)
     $msIn = [System.IO.MemoryStream]::new($InputBytes)
-    $img = [System.Drawing.Image]::FromStream($msIn)
+    # validateImageData=$false reads header dimensions without decoding pixels upfront
+    $img = [System.Drawing.Image]::FromStream($msIn, $false, $false)
     try {
         $srcW = $img.Width
         $srcH = $img.Height
+
+        # Fast passthrough: already a compact JPEG <= 800px (e.g. Dynamo/Avail sidecar)
+        if ($img.RawFormat.Guid -eq [System.Drawing.Imaging.ImageFormat]::Jpeg.Guid -and $srcW -le 800 -and $srcH -le 800 -and $InputBytes.Length -le 262144) {
+            return @{
+                jpegBytes = $InputBytes
+                lowDetail = ($srcW -lt 32 -or $srcH -lt 32)
+            }
+        }
+
         $scale = [Math]::Min(1.0, [Math]::Min(800.0 / [Math]::Max(1, $srcW), 800.0 / [Math]::Max(1, $srcH)))
         $dstW = [Math]::Max(1, [int][Math]::Round($srcW * $scale))
         $dstH = [Math]::Max(1, [int][Math]::Round($srcH * $scale))
@@ -597,7 +760,11 @@ function ConvertTo-ThumbJpegBytes {
             $g = [System.Drawing.Graphics]::FromImage($bmp)
             try {
                 $g.Clear([System.Drawing.Color]::White)
-                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                if ($dstW -eq $srcW -and $dstH -eq $srcH) {
+                    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+                } else {
+                    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Bilinear
+                }
                 $g.DrawImage($img, 0, 0, $dstW, $dstH)
             } finally { $g.Dispose() }
 
@@ -776,7 +943,13 @@ function Get-ConsolidatedMetadataDb {
     try {
         $fi = New-Object System.IO.FileInfo($DbPath)
         $ticks = $fi.LastWriteTimeUtc.Ticks
-        if ($script:MetadataDbCache.ContainsKey($DbPath)) {
+        $cacheKey = $DbPath.ToLowerInvariant()
+        if ($null -ne $script:SharedMetadataDbCache) {
+            $sharedHit = $null
+            if ($script:SharedMetadataDbCache.TryGetValue($cacheKey, [ref]$sharedHit)) {
+                if ($null -ne $sharedHit -and $sharedHit['mtimeTicks'] -eq $ticks) { return $sharedHit }
+            }
+        } elseif ($script:MetadataDbCache.ContainsKey($DbPath)) {
             $cached = $script:MetadataDbCache[$DbPath]
             if ($cached['mtimeTicks'] -eq $ticks) { return $cached }
         }
@@ -801,7 +974,11 @@ function Get-ConsolidatedMetadataDb {
             entries    = $entries
             byBaseName = $byBase
         }
-        $script:MetadataDbCache[$DbPath] = $obj
+        if ($null -ne $script:SharedMetadataDbCache) {
+            $script:SharedMetadataDbCache[$cacheKey] = $obj
+        } else {
+            $script:MetadataDbCache[$DbPath] = $obj
+        }
         return $obj
     } catch { return $null }
 }
@@ -809,10 +986,15 @@ function Get-ConsolidatedMetadataDb {
 function Get-AncestorDbPathsForDir {
     param([string]$DirPath)
     $key = $DirPath.ToLowerInvariant()
-    if ($script:AncestorDbCache.ContainsKey($key)) {
+    if ($null -ne $script:SharedAncestorDbCache) {
+        $sharedAnc = $null
+        if ($script:SharedAncestorDbCache.TryGetValue($key, [ref]$sharedAnc)) {
+            return ,$sharedAnc
+        }
+    } elseif ($script:AncestorDbCache.ContainsKey($key)) {
         return ,$script:AncestorDbCache[$key]
     }
-    if ($script:AncestorDbCache.Count -ge 4096) {
+    if ($null -eq $script:SharedAncestorDbCache -and $script:AncestorDbCache.Count -ge 4096) {
         $script:AncestorDbCache.Clear()
     }
     $found = New-Object System.Collections.ArrayList
@@ -832,7 +1014,11 @@ function Get-AncestorDbPathsForDir {
         $hit = Find-FileInDirCache -DirPath $cd -FileNameLower 'uclassets-metadata.json'
         if ($hit) { [void]$found.Add(@{ dir = $cd; dbPath = $hit }) }
     }
-    $script:AncestorDbCache[$key] = $found
+    if ($null -ne $script:SharedAncestorDbCache) {
+        $script:SharedAncestorDbCache[$key] = $found
+    } else {
+        $script:AncestorDbCache[$key] = $found
+    }
     return ,$found
 }
 

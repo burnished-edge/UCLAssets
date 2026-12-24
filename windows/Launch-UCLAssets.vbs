@@ -34,6 +34,11 @@ ts = Year(d) & Right("0" & Month(d), 2) & Right("0" & Day(d), 2) & "_" & Right("
 randNum = Int((899999 * Rnd) + 100000)
 launcherLog = fso.BuildPath(logDir, "launcher_" & ts & "_" & randNum & ".log")
 
+On Error Resume Next
+shell.CurrentDirectory = logDir
+Err.Clear
+On Error GoTo 0
+
 cmd = "cmd.exe /c ""powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File """ & psScript & """ 2>> """ & launcherLog & """"""
 shell.Run cmd, 0, False
 

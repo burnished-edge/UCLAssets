@@ -291,13 +291,40 @@ function ConvertTo-DehydratedPath {
     return ConvertTo-PortablePath -AbsPath $unc -CatalogPath $CatalogPath -AllowSibling $AllowSibling
 }
 
+function Copy-ShallowDict {
+    param($Dict)
+    $copy = @{}
+    if ($Dict -is [System.Collections.IDictionary]) {
+        foreach ($k in $Dict.psbase.Keys) { $copy[$k] = $Dict[$k] }
+    }
+    return $copy
+}
+
+function Copy-DeepCatalogValue {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $ht = @{}
+        foreach ($k in $Value.psbase.Keys) {
+            $ht[$k] = Copy-DeepCatalogValue $Value[$k]
+        }
+        return $ht
+    }
+    if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
+        $list = New-Object System.Collections.ArrayList
+        foreach ($el in $Value) { [void]$list.Add((Copy-DeepCatalogValue $el)) }
+        return ,$list
+    }
+    return $Value
+}
+
 function ConvertTo-HydratedState {
     param(
         $RawState,
         [string]$CatalogPath
     )
-    # Deep clone via JSON so RawState remains strictly un-hydrated on disk
-    $cloned = ConvertFrom-SafeJson (ConvertTo-SafeJson $RawState)
+    # In-memory deep clone so RawState remains strictly un-hydrated on disk (much faster than JSON round-trip)
+    $cloned = Copy-DeepCatalogValue $RawState
     if ([string]::IsNullOrWhiteSpace($CatalogPath)) { return $cloned }
 
     if ($cloned['items'] -is [System.Collections.IDictionary]) {
@@ -335,73 +362,116 @@ function ConvertTo-HydratedOp {
         $Op,
         [string]$CatalogPath
     )
-    # Deep-clone ONLY this single small op so RawState and hydrated State never share mutable hashtables
-    $cloned = ConvertFrom-SafeJson (ConvertTo-SafeJson $Op)
-    if ([string]::IsNullOrWhiteSpace($CatalogPath)) { return $cloned }
-    if (-not ($cloned -is [System.Collections.IDictionary])) { return $cloned }
-    $type = [string]$cloned['type']
-    $payload = $cloned['payload']
-    if (-not ($payload -is [System.Collections.IDictionary])) { return $cloned }
+    if (-not ($Op -is [System.Collections.IDictionary])) { return $Op }
+    $type = [string]$Op['type']
+    $payload = $Op['payload']
+    if (-not ($payload -is [System.Collections.IDictionary])) { return (Copy-DeepCatalogValue $Op) }
+
+    $hasCat = (-not [string]::IsNullOrWhiteSpace($CatalogPath))
 
     if ($type -eq 'ITEMS_UPSERT' -and $payload.ContainsKey('items')) {
-        foreach ($it in (Ensure-ArrayList $payload['items'])) {
-            if (-not ($it -is [System.Collections.IDictionary])) { continue }
-            if ([string]$it['itemType'] -ne 'file') { continue }
-            if ($it['filePath']) {
-                $it['filePath'] = Resolve-PortablePath -StoredPath ([string]$it['filePath']) -CatalogPath $CatalogPath
-            }
+        $clonedOp = Copy-ShallowDict $Op
+        $clonedPayload = Copy-ShallowDict $payload
+        $newItems = New-Object System.Collections.ArrayList
+        foreach ($rawIt in (Ensure-ArrayList $payload['items'])) {
+            if (-not ($rawIt -is [System.Collections.IDictionary])) { continue }
+            $it = Copy-ShallowDict $rawIt
             if ($it['metadata'] -is [System.Collections.IDictionary]) {
-                if ($it['metadata']['sidecarPath']) {
-                    $it['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPath']) -CatalogPath $CatalogPath
+                $it['metadata'] = Copy-ShallowDict $it['metadata']
+            }
+            if ($hasCat -and [string]$it['itemType'] -eq 'file') {
+                if ($it['filePath']) {
+                    $it['filePath'] = Resolve-PortablePath -StoredPath ([string]$it['filePath']) -CatalogPath $CatalogPath
                 }
-                if ($it['metadata']['sidecarPdfPath']) {
-                    $it['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
+                if ($it['metadata'] -is [System.Collections.IDictionary]) {
+                    if ($it['metadata']['sidecarPath']) {
+                        $it['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPath']) -CatalogPath $CatalogPath
+                    }
+                    if ($it['metadata']['sidecarPdfPath']) {
+                        $it['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
+                    }
                 }
             }
+            [void]$newItems.Add($it)
         }
-    } elseif ($type -eq 'ITEM_PATCH' -and ($payload['patch'] -is [System.Collections.IDictionary])) {
-        $patch = $payload['patch']
-        if ($patch['filePath']) {
-            $patch['filePath'] = Resolve-PortablePath -StoredPath ([string]$patch['filePath']) -CatalogPath $CatalogPath
-        }
-        if ($patch['metadata'] -is [System.Collections.IDictionary]) {
-            if ($patch['metadata']['sidecarPath']) {
-                $patch['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$patch['metadata']['sidecarPath']) -CatalogPath $CatalogPath
-            }
-            if ($patch['metadata']['sidecarPdfPath']) {
-                $patch['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$patch['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
-            }
-        }
-    } elseif ($type -eq 'STREAM_RULE_UPSERT' -and ($payload['rule'] -is [System.Collections.IDictionary])) {
-        if ($payload['rule']['rootPath']) {
-            $payload['rule']['rootPath'] = Resolve-PortablePath -StoredPath ([string]$payload['rule']['rootPath']) -CatalogPath $CatalogPath
-        }
-    } elseif ($type -eq 'PATHS_BULK_REPLACE') {
-        if ($payload.ContainsKey('updates')) {
-            foreach ($u in (Ensure-ArrayList $payload['updates'])) {
-                if (-not ($u -is [System.Collections.IDictionary])) { continue }
-                if ($u.ContainsKey('newPath') -and $null -ne $u['newPath']) {
-                    $u['newPath'] = Resolve-PortablePath -StoredPath ([string]$u['newPath']) -CatalogPath $CatalogPath
-                }
-                if ($u.ContainsKey('sidecarPath') -and $null -ne $u['sidecarPath']) {
-                    $u['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$u['sidecarPath']) -CatalogPath $CatalogPath
-                }
-                if ($u.ContainsKey('sidecarPdfPath') -and $null -ne $u['sidecarPdfPath']) {
-                    $u['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$u['sidecarPdfPath']) -CatalogPath $CatalogPath
-                }
-            }
-        }
-        if ($payload.ContainsKey('streamRuleUpdates')) {
-            foreach ($ru in (Ensure-ArrayList $payload['streamRuleUpdates'])) {
-                if (-not ($ru -is [System.Collections.IDictionary])) { continue }
-                if ($ru['rootPath']) {
-                    $ru['rootPath'] = Resolve-PortablePath -StoredPath ([string]$ru['rootPath']) -CatalogPath $CatalogPath
-                }
-            }
-        }
+        $clonedPayload['items'] = $newItems
+        $clonedOp['payload'] = $clonedPayload
+        return $clonedOp
     }
 
-    return $cloned
+    if ($type -eq 'ITEM_PATCH' -and ($payload['patch'] -is [System.Collections.IDictionary])) {
+        $clonedOp = Copy-ShallowDict $Op
+        $clonedPayload = Copy-ShallowDict $payload
+        $patch = Copy-ShallowDict $payload['patch']
+        if ($patch['metadata'] -is [System.Collections.IDictionary]) {
+            $patch['metadata'] = Copy-ShallowDict $patch['metadata']
+        }
+        if ($hasCat) {
+            if ($patch['filePath']) {
+                $patch['filePath'] = Resolve-PortablePath -StoredPath ([string]$patch['filePath']) -CatalogPath $CatalogPath
+            }
+            if ($patch['metadata'] -is [System.Collections.IDictionary]) {
+                if ($patch['metadata']['sidecarPath']) {
+                    $patch['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$patch['metadata']['sidecarPath']) -CatalogPath $CatalogPath
+                }
+                if ($patch['metadata']['sidecarPdfPath']) {
+                    $patch['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$patch['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
+                }
+            }
+        }
+        $clonedPayload['patch'] = $patch
+        $clonedOp['payload'] = $clonedPayload
+        return $clonedOp
+    }
+
+    if ($type -eq 'STREAM_RULE_UPSERT' -and ($payload['rule'] -is [System.Collections.IDictionary])) {
+        $clonedOp = Copy-DeepCatalogValue $Op
+        if ($hasCat -and $clonedOp['payload']['rule']['rootPath']) {
+            $clonedOp['payload']['rule']['rootPath'] = Resolve-PortablePath -StoredPath ([string]$clonedOp['payload']['rule']['rootPath']) -CatalogPath $CatalogPath
+        }
+        return $clonedOp
+    }
+
+    if ($type -eq 'PATHS_BULK_REPLACE') {
+        $clonedOp = Copy-ShallowDict $Op
+        $clonedPayload = Copy-ShallowDict $payload
+        if ($payload.ContainsKey('updates')) {
+            $newUpdates = New-Object System.Collections.ArrayList
+            foreach ($uRaw in (Ensure-ArrayList $payload['updates'])) {
+                if (-not ($uRaw -is [System.Collections.IDictionary])) { continue }
+                $u = Copy-ShallowDict $uRaw
+                if ($hasCat) {
+                    if ($u.ContainsKey('newPath') -and $null -ne $u['newPath']) {
+                        $u['newPath'] = Resolve-PortablePath -StoredPath ([string]$u['newPath']) -CatalogPath $CatalogPath
+                    }
+                    if ($u.ContainsKey('sidecarPath') -and $null -ne $u['sidecarPath']) {
+                        $u['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$u['sidecarPath']) -CatalogPath $CatalogPath
+                    }
+                    if ($u.ContainsKey('sidecarPdfPath') -and $null -ne $u['sidecarPdfPath']) {
+                        $u['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$u['sidecarPdfPath']) -CatalogPath $CatalogPath
+                    }
+                }
+                [void]$newUpdates.Add($u)
+            }
+            $clonedPayload['updates'] = $newUpdates
+        }
+        if ($payload.ContainsKey('streamRuleUpdates')) {
+            $newRuleUpdates = New-Object System.Collections.ArrayList
+            foreach ($ruRaw in (Ensure-ArrayList $payload['streamRuleUpdates'])) {
+                if (-not ($ruRaw -is [System.Collections.IDictionary])) { continue }
+                $ru = Copy-ShallowDict $ruRaw
+                if ($hasCat -and $ru['rootPath']) {
+                    $ru['rootPath'] = Resolve-PortablePath -StoredPath ([string]$ru['rootPath']) -CatalogPath $CatalogPath
+                }
+                [void]$newRuleUpdates.Add($ru)
+            }
+            $clonedPayload['streamRuleUpdates'] = $newRuleUpdates
+        }
+        $clonedOp['payload'] = $clonedPayload
+        return $clonedOp
+    }
+
+    return (Copy-DeepCatalogValue $Op)
 }
 
 function Get-PortabilityStats {

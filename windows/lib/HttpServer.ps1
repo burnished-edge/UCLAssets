@@ -304,6 +304,7 @@ function Invoke-HandleHttpClient {
             if ($null -ne $OnActivity) { & $OnActivity }
         }
         elseif ($pathname -eq '/api/index/discover' -and $method -eq 'POST') {
+            [void](Get-OrCreateSharedParserCaches -Ctx $Ctx -ResetDirCaches $true)
             $res = Discover-IndexableFiles -Options $bodyObj
             Send-HttpJson $stream 200 $res
             if ($null -ne $OnActivity) { & $OnActivity }

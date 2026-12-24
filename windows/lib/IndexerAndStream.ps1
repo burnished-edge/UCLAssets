@@ -252,8 +252,12 @@ function Invoke-IndexPathsIntoChannel {
         }
     }
 
+    $swTotal = [System.Diagnostics.Stopwatch]::StartNew()
+    $swExtract = [System.Diagnostics.Stopwatch]::StartNew()
     $extractedMap = Invoke-ParallelAssetExtraction -Ctx $Ctx -WorkItems $workItems -Profile $chProfile -Taxonomy $activeTax -CompiledTaxonomy $compiledTax -SkipThumbnail $false -RunOcr $false -FastRetag $false -OnHeartbeat $OnHeartbeat
+    $swExtract.Stop()
 
+    $swMerge = [System.Diagnostics.Stopwatch]::StartNew()
     $toUpsert = New-Object System.Collections.ArrayList
     $added = 0; $updated = 0
     $now = [DateTime]::UtcNow.ToString('o')
@@ -367,12 +371,27 @@ function Invoke-IndexPathsIntoChannel {
             $added++
         }
     }
+    $swMerge.Stop()
 
+    $swCommit = [System.Diagnostics.Stopwatch]::StartNew()
     for ($i = 0; $i -lt $toUpsert.Count; $i += 250) {
         $batch = New-Object System.Collections.ArrayList
         $end = [Math]::Min($i + 250, $toUpsert.Count)
         for ($j = $i; $j -lt $end; $j++) { [void]$batch.Add($toUpsert[$j]) }
         Add-CatalogOp -Ctx $Ctx -Type 'ITEMS_UPSERT' -Payload @{ items = $batch } -SkipAutoCompact $deferCompact | Out-Null
+    }
+    $swCommit.Stop()
+    $swTotal.Stop()
+
+    if ($workItems.Count -ge 10) {
+        try {
+            $totMs = [Math]::Max(1, $swTotal.ElapsedMilliseconds)
+            $rateStr = ([Math]::Round(($workItems.Count * 1000.0) / $totMs, 1)).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+            $wCount = if ($Ctx.ContainsKey('WorkerPoolSize') -and $Ctx['WorkerPoolSize']) { [int]$Ctx['WorkerPoolSize'] } else { Get-IndexingWorkerCount }
+            if (Get-Command Write-StartupLog -ErrorAction SilentlyContinue) {
+                Write-StartupLog "[PERF] IndexBatch files=$($workItems.Count) workers=$wCount totalMs=$totMs extractMs=$($swExtract.ElapsedMilliseconds) mergeMs=$($swMerge.ElapsedMilliseconds) commitMs=$($swCommit.ElapsedMilliseconds) rate=$rateStr/s"
+            }
+        } catch {}
     }
 
     return @{

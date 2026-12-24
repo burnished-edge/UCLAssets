@@ -5,7 +5,7 @@ import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import type { ContentItem, FolderTagMode } from '../types/catalog';
 
-const SCAN_BATCH_SIZE = 100;
+const SCAN_BATCH_SIZE = 200;
 
 function fileBaseName(p: string): string {
   const parts = p.split(/[\\/]/);

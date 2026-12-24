@@ -48,7 +48,7 @@ function ConvertFrom-SafeJson {
 }
 
 $script:JsonSpecialChars = [char[]]@([char]34, [char]92, [char]8, [char]12, [char]10, [char]13, [char]9)
-$script:JsonCtrlRegex = New-Object System.Text.RegularExpressions.Regex('[\x00-\x1F]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+$script:JsonCtrlRegex = New-Object System.Text.RegularExpressions.Regex('[\x00-\x1F]', [System.Text.RegularExpressions.RegexOptions]::None)
 
 function Append-JsonString {
     param(
@@ -889,18 +889,23 @@ function Get-CatalogStatus {
 }
 
 function Apply-OpFileIfUnseen {
-    param($Ctx, [string]$OpsDir, [string]$FileName, [bool]$IncrementalHydrate = $false)
-    $full = [System.IO.Path]::Combine($OpsDir, $FileName)
-    try {
-        $raw = Read-Utf8Text $full
-    } catch {
-        $Ctx.ProcessedFiles[$FileName] = $true
-        return $false
-    }
-    try {
-        $op = ConvertFrom-SafeJson $raw
-    } catch {
-        return $false
+    param($Ctx, [string]$OpsDir, [string]$FileName, [bool]$IncrementalHydrate = $false, $PreloadedOps = $null)
+    $op = $null
+    if ($PreloadedOps -is [System.Collections.IDictionary] -and $PreloadedOps.ContainsKey($FileName)) {
+        $op = $PreloadedOps[$FileName]
+    } else {
+        $full = [System.IO.Path]::Combine($OpsDir, $FileName)
+        try {
+            $raw = Read-Utf8Text $full
+        } catch {
+            $Ctx.ProcessedFiles[$FileName] = $true
+            return $false
+        }
+        try {
+            $op = ConvertFrom-SafeJson $raw
+        } catch {
+            return $false
+        }
     }
     $Ctx.ProcessedFiles[$FileName] = $true
     if ([string]::CompareOrdinal($FileName, $Ctx.LastFilenameApplied) -gt 0) {
@@ -918,7 +923,7 @@ function Apply-OpFileIfUnseen {
 }
 
 function Sync-CatalogStore {
-    param($Ctx, [bool]$ForceReset = $false)
+    param($Ctx, [bool]$ForceReset = $false, $PreloadedOps = $null)
     if (-not $Ctx.Connected -or -not $Ctx.CatalogPath) { return $false }
 
     $metaFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'catalog.meta.json')
@@ -959,8 +964,7 @@ function Sync-CatalogStore {
             $Ctx.SnapshotAppliedOpIds = @{}
         }
 
-        # Deep clone snapshot via JSON roundtrip so SnapshotState stays untouched
-        $Ctx.RawState = ConvertFrom-SafeJson (ConvertTo-SafeJson $Ctx.SnapshotState)
+        $Ctx.RawState = Copy-DeepCatalogValue $Ctx.SnapshotState
         $Ctx.AppliedOpIds = @{}
         foreach ($k in $Ctx.SnapshotAppliedOpIds.psbase.Keys) { $Ctx.AppliedOpIds[$k] = $true }
         $Ctx.ProcessedFiles = @{}
@@ -993,20 +997,20 @@ function Sync-CatalogStore {
     }
 
     if ($needsReplay) {
-        $Ctx.RawState = ConvertFrom-SafeJson (ConvertTo-SafeJson $Ctx.SnapshotState)
+        $Ctx.RawState = Copy-DeepCatalogValue $Ctx.SnapshotState
         $Ctx.AppliedOpIds = @{}
         foreach ($k in $Ctx.SnapshotAppliedOpIds.psbase.Keys) { $Ctx.AppliedOpIds[$k] = $true }
         $Ctx.ProcessedFiles = @{}
         $Ctx.LastFilenameApplied = ''
         foreach ($f in $opFiles) {
-            [void](Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f -IncrementalHydrate $false)
+            [void](Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f -IncrementalHydrate $false -PreloadedOps $PreloadedOps)
         }
         $changed = $true
         $didFullReset = $true
     } elseif ($unseen.Count -gt 0) {
         $incHydrate = (-not $didFullReset)
         foreach ($f in $unseen) {
-            if (Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f -IncrementalHydrate $incHydrate) { $changed = $true }
+            if (Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f -IncrementalHydrate $incHydrate -PreloadedOps $PreloadedOps) { $changed = $true }
         }
     }
 
@@ -1035,57 +1039,77 @@ function ConvertTo-DehydratedOpPayload {
     param($Ctx, [string]$Type, $Payload)
     if (-not $Ctx.CatalogPath -or -not ($Payload -is [System.Collections.IDictionary])) { return $Payload }
     $catPath = [string]$Ctx.CatalogPath
-    $cloned = ConvertFrom-SafeJson (ConvertTo-SafeJson $Payload)
 
-    if ($Type -eq 'ITEMS_UPSERT' -and $cloned.ContainsKey('items')) {
-        foreach ($item in (Ensure-ArrayList $cloned['items'])) {
-            if (-not ($item -is [System.Collections.IDictionary])) { continue }
-            if ([string]$item['itemType'] -ne 'file') { continue }
-            $iid = [string]$item['id']
-            $allowSib = $false
-            if ($iid -and $Ctx.RawState['items'].ContainsKey($iid)) {
-                $exRawFp = [string]$Ctx.RawState['items'][$iid]['filePath']
-                if ((Test-IsPortableToken $exRawFp) -and $exRawFp.Contains('..')) { $allowSib = $true }
-            }
-            if ($item['filePath']) {
-                $item['filePath'] = ConvertTo-DehydratedPath -RawPath ([string]$item['filePath']) -CatalogPath $catPath -AllowSibling $allowSib
-            }
-            if ($item['metadata'] -is [System.Collections.IDictionary]) {
-                if ($item['metadata']['sidecarPath']) {
-                    $item['metadata']['sidecarPath'] = ConvertTo-DehydratedPath -RawPath ([string]$item['metadata']['sidecarPath']) -CatalogPath $catPath -AllowSibling $allowSib
+    if ($Type -eq 'ITEMS_UPSERT' -and $Payload.ContainsKey('items')) {
+        $cloned = Copy-ShallowDict $Payload
+        $newItems = New-Object System.Collections.ArrayList
+        foreach ($rawItem in (Ensure-ArrayList $Payload['items'])) {
+            if (-not ($rawItem -is [System.Collections.IDictionary])) { continue }
+            $item = Copy-ShallowDict $rawItem
+            if ([string]$item['itemType'] -eq 'file') {
+                $iid = [string]$item['id']
+                $allowSib = $false
+                if ($iid -and $Ctx.RawState['items'].ContainsKey($iid)) {
+                    $exRawFp = [string]$Ctx.RawState['items'][$iid]['filePath']
+                    if ((Test-IsPortableToken $exRawFp) -and $exRawFp.Contains('..')) { $allowSib = $true }
                 }
-                if ($item['metadata']['sidecarPdfPath']) {
-                    $item['metadata']['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$item['metadata']['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $allowSib
+                if ($item['filePath']) {
+                    $item['filePath'] = ConvertTo-DehydratedPath -RawPath ([string]$item['filePath']) -CatalogPath $catPath -AllowSibling $allowSib
+                }
+                if ($item['metadata'] -is [System.Collections.IDictionary]) {
+                    $hasSp = [bool]$item['metadata']['sidecarPath']
+                    $hasSpp = [bool]$item['metadata']['sidecarPdfPath']
+                    if ($hasSp -or $hasSpp) {
+                        $mCopy = Copy-ShallowDict $item['metadata']
+                        if ($hasSp) {
+                            $mCopy['sidecarPath'] = ConvertTo-DehydratedPath -RawPath ([string]$mCopy['sidecarPath']) -CatalogPath $catPath -AllowSibling $allowSib
+                        }
+                        if ($hasSpp) {
+                            $mCopy['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$mCopy['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $allowSib
+                        }
+                        $item['metadata'] = $mCopy
+                    }
                 }
             }
+            [void]$newItems.Add($item)
         }
+        $cloned['items'] = $newItems
         return $cloned
     }
 
-    if ($Type -eq 'ITEM_PATCH' -and ($cloned['patch'] -is [System.Collections.IDictionary])) {
+    if ($Type -eq 'ITEM_PATCH' -and ($Payload['patch'] -is [System.Collections.IDictionary])) {
+        $cloned = Copy-ShallowDict $Payload
         $iid = [string]$cloned['itemId']
         $allowSib = $false
         if ($iid -and $Ctx.RawState['items'].ContainsKey($iid)) {
             $exRawFp = [string]$Ctx.RawState['items'][$iid]['filePath']
             if ((Test-IsPortableToken $exRawFp) -and $exRawFp.Contains('..')) { $allowSib = $true }
         }
-        $patch = $cloned['patch']
+        $patch = Copy-ShallowDict $Payload['patch']
         if ($patch['filePath']) {
             $patch['filePath'] = ConvertTo-DehydratedPath -RawPath ([string]$patch['filePath']) -CatalogPath $catPath -AllowSibling $allowSib
         }
         if ($patch['metadata'] -is [System.Collections.IDictionary]) {
-            if ($patch['metadata']['sidecarPath']) {
-                $patch['metadata']['sidecarPath'] = ConvertTo-DehydratedPath -RawPath ([string]$patch['metadata']['sidecarPath']) -CatalogPath $catPath -AllowSibling $allowSib
-            }
-            if ($patch['metadata']['sidecarPdfPath']) {
-                $patch['metadata']['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$patch['metadata']['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $allowSib
+            $hasSp = [bool]$patch['metadata']['sidecarPath']
+            $hasSpp = [bool]$patch['metadata']['sidecarPdfPath']
+            if ($hasSp -or $hasSpp) {
+                $mCopy = Copy-ShallowDict $patch['metadata']
+                if ($hasSp) {
+                    $mCopy['sidecarPath'] = ConvertTo-DehydratedPath -RawPath ([string]$mCopy['sidecarPath']) -CatalogPath $catPath -AllowSibling $allowSib
+                }
+                if ($hasSpp) {
+                    $mCopy['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$mCopy['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $allowSib
+                }
+                $patch['metadata'] = $mCopy
             }
         }
+        $cloned['patch'] = $patch
         return $cloned
     }
 
-    if ($Type -eq 'STREAM_RULE_UPSERT' -and ($cloned['rule'] -is [System.Collections.IDictionary])) {
-        $rule = $cloned['rule']
+    if ($Type -eq 'STREAM_RULE_UPSERT' -and ($Payload['rule'] -is [System.Collections.IDictionary])) {
+        $cloned = Copy-ShallowDict $Payload
+        $rule = Copy-ShallowDict $Payload['rule']
         $rid = [string]$rule['id']
         $allowSib = $false
         if ($rid -and $Ctx.RawState['streamRules'].ContainsKey($rid)) {
@@ -1095,13 +1119,17 @@ function ConvertTo-DehydratedOpPayload {
         if ($rule['rootPath']) {
             $rule['rootPath'] = ConvertTo-DehydratedPath -RawPath ([string]$rule['rootPath']) -CatalogPath $catPath -AllowSibling $allowSib
         }
+        $cloned['rule'] = $rule
         return $cloned
     }
 
     if ($Type -eq 'PATHS_BULK_REPLACE') {
-        if ($cloned.ContainsKey('updates')) {
-            foreach ($u in (Ensure-ArrayList $cloned['updates'])) {
-                if (-not ($u -is [System.Collections.IDictionary])) { continue }
+        $cloned = Copy-ShallowDict $Payload
+        if ($Payload.ContainsKey('updates')) {
+            $newUpdates = New-Object System.Collections.ArrayList
+            foreach ($uRaw in (Ensure-ArrayList $Payload['updates'])) {
+                if (-not ($uRaw -is [System.Collections.IDictionary])) { continue }
+                $u = Copy-ShallowDict $uRaw
                 if ($u.ContainsKey('newPath') -and $null -ne $u['newPath']) {
                     $u['newPath'] = ConvertTo-DehydratedPath -RawPath ([string]$u['newPath']) -CatalogPath $catPath -AllowSibling $false
                 }
@@ -1111,15 +1139,21 @@ function ConvertTo-DehydratedOpPayload {
                 if ($u.ContainsKey('sidecarPdfPath') -and $null -ne $u['sidecarPdfPath']) {
                     $u['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$u['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $false
                 }
+                [void]$newUpdates.Add($u)
             }
+            $cloned['updates'] = $newUpdates
         }
-        if ($cloned.ContainsKey('streamRuleUpdates')) {
-            foreach ($ru in (Ensure-ArrayList $cloned['streamRuleUpdates'])) {
-                if (-not ($ru -is [System.Collections.IDictionary])) { continue }
+        if ($Payload.ContainsKey('streamRuleUpdates')) {
+            $newRuleUpdates = New-Object System.Collections.ArrayList
+            foreach ($ruRaw in (Ensure-ArrayList $Payload['streamRuleUpdates'])) {
+                if (-not ($ruRaw -is [System.Collections.IDictionary])) { continue }
+                $ru = Copy-ShallowDict $ruRaw
                 if ($ru['rootPath']) {
                     $ru['rootPath'] = ConvertTo-DehydratedPath -RawPath ([string]$ru['rootPath']) -CatalogPath $catPath -AllowSibling $false
                 }
+                [void]$newRuleUpdates.Add($ru)
             }
+            $cloned['streamRuleUpdates'] = $newRuleUpdates
         }
         return $cloned
     }
@@ -1167,7 +1201,7 @@ function Add-CatalogOp {
     [System.IO.File]::WriteAllText($tmpFile, (ConvertTo-SafeJson $op), $script:Utf8NoBom)
     [System.IO.File]::Move($tmpFile, $finalFile)
 
-    Sync-CatalogStore -Ctx $Ctx | Out-Null
+    Sync-CatalogStore -Ctx $Ctx -PreloadedOps @{ $finalName = $op } | Out-Null
     if (-not $SkipAutoCompact -and $Ctx.OpCount -gt $script:AutoCompactThreshold) {
         Invoke-CompactCatalog -Ctx $Ctx -Force $false | Out-Null
     }

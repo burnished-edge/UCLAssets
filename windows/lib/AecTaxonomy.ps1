@@ -3,13 +3,13 @@
 # Pure ASCII; non-ASCII vendor/alias labels load from UTF-8 JSON (aec-taxonomy.default.json).
 
 $script:TaxonomyCache = @{}
-$script:TaxRegexHint = New-Object System.Text.RegularExpressions.Regex('\\[bBsSdDwW.\-+*?^$()[\]{}|]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$script:TaxShortWordRe = New-Object System.Text.RegularExpressions.Regex('^[a-z0-9]+$', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$script:TaxNonAsciiRe = New-Object System.Text.RegularExpressions.Regex('[^\x00-\x7F]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$script:TaxClauseSplitRe = New-Object System.Text.RegularExpressions.Regex('(?:\r?\n|;|(?<=[.!?])\s+)+', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$script:TaxNameSepRe = New-Object System.Text.RegularExpressions.Regex('[_\-.]+', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$script:TaxIgnoreCaseCompiled = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Compiled
-$script:TaxDomainRe = New-Object System.Text.RegularExpressions.Regex('(?:https?://)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|us|ca|de|co))', $script:TaxIgnoreCaseCompiled)
+$script:TaxRegexHint = New-Object System.Text.RegularExpressions.Regex('\\[bBsSdDwW.\-+*?^$()[\]{}|]', [System.Text.RegularExpressions.RegexOptions]::None)
+$script:TaxShortWordRe = New-Object System.Text.RegularExpressions.Regex('^[a-z0-9]+$', [System.Text.RegularExpressions.RegexOptions]::None)
+$script:TaxNonAsciiRe = New-Object System.Text.RegularExpressions.Regex('[^\x00-\x7F]', [System.Text.RegularExpressions.RegexOptions]::None)
+$script:TaxClauseSplitRe = New-Object System.Text.RegularExpressions.Regex('(?:\r?\n|;|(?<=[.!?])\s+)+', [System.Text.RegularExpressions.RegexOptions]::None)
+$script:TaxNameSepRe = New-Object System.Text.RegularExpressions.Regex('[_\-.]+', [System.Text.RegularExpressions.RegexOptions]::None)
+$script:TaxIgnoreCase = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+$script:TaxDomainRe = New-Object System.Text.RegularExpressions.Regex('(?:https?://)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|us|ca|de|co))', $script:TaxIgnoreCase)
 
 function Get-DefaultTaxonomyPath {
     param([string]$ScriptDir, [string]$AppRoot)
@@ -75,7 +75,7 @@ function Normalize-TaxonomyRuleArray {
 function Build-CompiledRuleGroup {
     param($Rules)
     $compiledList = New-Object System.Collections.ArrayList
-    $rxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Compiled
+    $rxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
     foreach ($r in (Ensure-ArrayList $Rules)) {
         if (-not ($r -is [System.Collections.IDictionary])) { continue }
         $canon = [string]$r['canonical']
