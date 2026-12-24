@@ -205,6 +205,11 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       // Disallow invalid New-Object Type(, $x) syntax
       expect(text, `${path.basename(file)}: New-Object Type(,)`).not.toMatch(/\bNew-Object\b[^\r\n;]*\(\s*,/i);
 
+      // Disallow unparenthesized bitwise operators inside multi-arg New-Object Type(a, b -bor c) (comma binds tighter than -bor in PS 5.1)
+      expect(text, `${path.basename(file)}: New-Object with bare bitwise operator`).not.toMatch(
+        /\bNew-Object\b[^\r\n;]*,[^\r\n;]*-(?:bor|band|bxor|shl|shr)\b/i
+      );
+
       // Disallow signed Int32 CFBF constants that become negative in PS 5.1
       expect(text, `${path.basename(file)}: signed hex CFBF constant`).not.toMatch(/\b0xFFFFFFF[AE]\b/i);
 

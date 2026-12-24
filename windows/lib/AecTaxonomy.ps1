@@ -8,7 +8,8 @@ $script:TaxShortWordRe = New-Object System.Text.RegularExpressions.Regex('^[a-z0
 $script:TaxNonAsciiRe = New-Object System.Text.RegularExpressions.Regex('[^\x00-\x7F]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
 $script:TaxClauseSplitRe = New-Object System.Text.RegularExpressions.Regex('(?:\r?\n|;|(?<=[.!?])\s+)+', [System.Text.RegularExpressions.RegexOptions]::Compiled)
 $script:TaxNameSepRe = New-Object System.Text.RegularExpressions.Regex('[_\-.]+', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$script:TaxDomainRe = New-Object System.Text.RegularExpressions.Regex('(?:https?://)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|us|ca|de|co))', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Compiled)
+$script:TaxIgnoreCaseCompiled = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Compiled
+$script:TaxDomainRe = New-Object System.Text.RegularExpressions.Regex('(?:https?://)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|us|ca|de|co))', $script:TaxIgnoreCaseCompiled)
 
 function Get-DefaultTaxonomyPath {
     param([string]$ScriptDir, [string]$AppRoot)

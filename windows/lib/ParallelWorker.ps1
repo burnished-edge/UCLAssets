@@ -60,8 +60,8 @@ $script:ParallelAssetWorkerBlock = {
         . ([System.IO.Path]::Combine($LibDir, 'PathPortability.ps1'))
         . ([System.IO.Path]::Combine($LibDir, 'CatalogStore.ps1'))
         . ([System.IO.Path]::Combine($LibDir, 'AecTaxonomy.ps1'))
-        . ([System.IO.Path]::Combine($LibDir, 'PatAndFormats.ps1'))
         . ([System.IO.Path]::Combine($LibDir, 'AecParsers.ps1'))
+        . ([System.IO.Path]::Combine($LibDir, 'PatAndFormats.ps1'))
         $script:WorkerLibsLoaded = $true
     }
 
