@@ -565,9 +565,32 @@ function Invoke-ApplyCatalogOp {
                 $u = Ensure-Hashtable $uRaw
                 $iid = [string]$u['itemId']
                 if ($State['items'].ContainsKey($iid)) {
-                    $State['items'][$iid]['filePath'] = [string]$u['newPath']
-                    if ($u['status']) { $State['items'][$iid]['status'] = [string]$u['status'] }
-                    $State['items'][$iid]['updatedAt'] = $ts
+                    $it = $State['items'][$iid]
+                    if ($u.ContainsKey('newPath') -and $null -ne $u['newPath']) {
+                        $it['filePath'] = [string]$u['newPath']
+                    }
+                    if ($u['status']) { $it['status'] = [string]$u['status'] }
+                    if ($u.ContainsKey('sidecarPath') -or $u.ContainsKey('sidecarPdfPath')) {
+                        $meta = Ensure-Hashtable $it['metadata']
+                        if ($u.ContainsKey('sidecarPath') -and $null -ne $u['sidecarPath']) {
+                            $meta['sidecarPath'] = [string]$u['sidecarPath']
+                        }
+                        if ($u.ContainsKey('sidecarPdfPath') -and $null -ne $u['sidecarPdfPath']) {
+                            $meta['sidecarPdfPath'] = [string]$u['sidecarPdfPath']
+                        }
+                        $it['metadata'] = $meta
+                    }
+                    $it['updatedAt'] = $ts
+                }
+            }
+            if ($payload.ContainsKey('streamRuleUpdates')) {
+                foreach ($ruRaw in (Ensure-ArrayList $payload['streamRuleUpdates'])) {
+                    $ru = Ensure-Hashtable $ruRaw
+                    $rid = [string]$ru['ruleId']
+                    $rp = [string]$ru['rootPath']
+                    if ($rid -and $rp -and $State['streamRules'].ContainsKey($rid)) {
+                        $State['streamRules'][$rid]['rootPath'] = $rp
+                    }
                 }
             }
         }
@@ -587,12 +610,44 @@ function Test-DirectoryWritable {
     }
 }
 
+function Find-SeedConfigInfo {
+    param([string]$AppRoot)
+    $seedCandidates = @(
+        [System.IO.Path]::Combine($AppRoot, 'uclassets.config.json'),
+        [System.IO.Path]::Combine($AppRoot, 'windows', 'uclassets.config.json'),
+        [System.IO.Path]::Combine($AppRoot, 'app', 'uclassets.config.json')
+    )
+    foreach ($seedFile in $seedCandidates) {
+        if ([System.IO.File]::Exists($seedFile)) {
+            try {
+                $seed = ConvertFrom-SafeJson (Read-Utf8Text $seedFile)
+                if ($seed -is [System.Collections.IDictionary]) {
+                    return @{
+                        seedFile = $seedFile
+                        seedDir  = [System.IO.Path]::GetDirectoryName($seedFile)
+                        seed     = $seed
+                    }
+                }
+            } catch {}
+        }
+    }
+    return $null
+}
+
 function New-CatalogStoreContext {
     param([string]$AppRoot)
 
-    $localBase = if ($env:UCLASSETS_CONFIG_DIR) { $env:UCLASSETS_CONFIG_DIR }
-                 elseif ($env:LOCALAPPDATA) { [System.IO.Path]::Combine($env:LOCALAPPDATA, 'UCLAssets') }
-                 else { [System.IO.Path]::Combine($HOME, 'AppData', 'Local', 'UCLAssets') }
+    $seedInfo = Find-SeedConfigInfo -AppRoot $AppRoot
+    $portableMode = $false
+    if ($null -ne $seedInfo -and ($seedInfo['seed']['portable'] -eq $true)) {
+        $portableMode = $true
+        $rawDataDir = if ($seedInfo['seed']['portableDataDir']) { [string]$seedInfo['seed']['portableDataDir'] } else { '.uclassets-local' }
+        $localBase = Resolve-ConfigRelativePath -RawPath $rawDataDir -BaseDir ([string]$seedInfo['seedDir'])
+    } else {
+        $localBase = if ($env:UCLASSETS_CONFIG_DIR) { $env:UCLASSETS_CONFIG_DIR }
+                     elseif ($env:LOCALAPPDATA) { [System.IO.Path]::Combine($env:LOCALAPPDATA, 'UCLAssets') }
+                     else { [System.IO.Path]::Combine($HOME, 'AppData', 'Local', 'UCLAssets') }
+    }
 
     [void][System.IO.Directory]::CreateDirectory($localBase)
     $configFile = [System.IO.Path]::Combine($localBase, 'config.json')
@@ -605,35 +660,26 @@ function New-CatalogStoreContext {
         theme             = 'dark'
         showTooltips      = $true
         recentCatalogs    = (New-Object System.Collections.ArrayList)
+        portableMode      = $portableMode
     }
 
     if ([System.IO.File]::Exists($configFile)) {
         try {
             $loaded = ConvertFrom-SafeJson (Read-Utf8Text $configFile)
             if ($loaded['sharedCatalogPath']) { $cfg['sharedCatalogPath'] = [string]$loaded['sharedCatalogPath'] }
-            if ($loaded['localCacheDir']) { $cfg['localCacheDir'] = [string]$loaded['localCacheDir'] }
+            if (-not $portableMode -and $loaded['localCacheDir']) { $cfg['localCacheDir'] = [string]$loaded['localCacheDir'] }
             if ($loaded['theme'] -eq 'light') { $cfg['theme'] = 'light' }
             if ($loaded.ContainsKey('showTooltips')) { $cfg['showTooltips'] = [bool]$loaded['showTooltips'] }
             if ($loaded['recentCatalogs']) { $cfg['recentCatalogs'] = Ensure-ArrayList $loaded['recentCatalogs'] }
         } catch {}
     }
 
-    if (-not $cfg['sharedCatalogPath']) {
-        $seedCandidates = @(
-            [System.IO.Path]::Combine($AppRoot, 'uclassets.config.json'),
-            [System.IO.Path]::Combine($AppRoot, 'app', 'uclassets.config.json'),
-            [System.IO.Path]::Combine($AppRoot, 'windows', 'uclassets.config.json')
-        )
-        foreach ($seedFile in $seedCandidates) {
-            if ([System.IO.File]::Exists($seedFile)) {
-                try {
-                    $seed = ConvertFrom-SafeJson (Read-Utf8Text $seedFile)
-                    if ($seed['sharedCatalogPath']) {
-                        $cfg['sharedCatalogPath'] = [string]$seed['sharedCatalogPath']
-                        break
-                    }
-                } catch {}
-            }
+    if ($null -ne $seedInfo -and $seedInfo['seed']['sharedCatalogPath']) {
+        $seedCat = Resolve-ConfigRelativePath -RawPath ([string]$seedInfo['seed']['sharedCatalogPath']) -BaseDir ([string]$seedInfo['seedDir'])
+        if ($portableMode) {
+            $cfg['sharedCatalogPath'] = $seedCat
+        } elseif (-not $cfg['sharedCatalogPath']) {
+            $cfg['sharedCatalogPath'] = $seedCat
         }
     }
 
@@ -642,6 +688,7 @@ function New-CatalogStoreContext {
 
     $ctx = @{
         AppRoot              = $AppRoot
+        PortableMode         = $portableMode
         ConfigDir            = $localBase
         ConfigFile           = $configFile
         PersonalPalettesFile = $personalFile
@@ -653,6 +700,7 @@ function New-CatalogStoreContext {
         OpCount              = 0
         LastSyncedAt         = [DateTime]::UtcNow.ToString('o')
         LastError            = $null
+        RawState             = (New-EmptyCatalogState)
         State                = (New-EmptyCatalogState)
         SnapshotState        = (New-EmptyCatalogState)
         SnapshotAppliedOpIds = @{}
@@ -675,9 +723,39 @@ function New-CatalogStoreContext {
     return $ctx
 }
 
+function Write-PortableConfigFile {
+    param(
+        $Ctx,
+        [string]$PortableDataDir = ''
+    )
+    if (-not $Ctx.Connected -or -not $Ctx.CatalogPath) {
+        throw 'Connect to a catalog before creating a portable uclassets.config.json.'
+    }
+    $relCatalog = Get-PortableRelativeDir -FromDir ([string]$Ctx.AppRoot) -TargetDir ([string]$Ctx.CatalogPath)
+    if (-not $relCatalog) {
+        throw "App folder ($($Ctx.AppRoot)) and catalog ($($Ctx.CatalogPath)) are on different drives or network shares. Copy the UCLAssets folder onto the same portable drive as your catalog first."
+    }
+    $dataDir = if ([string]::IsNullOrWhiteSpace($PortableDataDir)) { '.\.uclassets-local' } else { $PortableDataDir.Trim() }
+    $cfgPath = [System.IO.Path]::Combine([string]$Ctx.AppRoot, 'uclassets.config.json')
+    $payload = @{
+        portable          = $true
+        sharedCatalogPath = $relCatalog
+        portableDataDir   = $dataDir
+    }
+    Write-AtomicUtf8Text $cfgPath (ConvertTo-SafeJson $payload)
+    $Ctx.PortableMode = $true
+    $Ctx.Config['portableMode'] = $true
+    return @{
+        ok                = $true
+        configPath        = $cfgPath
+        sharedCatalogPath = $relCatalog
+        portableDataDir   = $dataDir
+    }
+}
+
 function Test-CatalogPathInfo {
     param([string]$RawPath)
-    $cleanPath = if ($null -eq $RawPath) { '' } else { $RawPath.Trim().Trim('"') }
+    $cleanPath = if ($null -eq $RawPath) { '' } else { Resolve-MappedDriveToUnc ($RawPath.Trim().Trim('"')) }
     if ([string]::IsNullOrWhiteSpace($cleanPath)) {
         return @{ valid = $false; exists = $false; initialized = $false; writable = $false; error = 'Path is empty.' }
     }
@@ -724,7 +802,7 @@ function Connect-CatalogStore {
         [bool]$CreateIfMissing = $true,
         [string]$CatalogName = 'UCLAssets Shared Catalog'
     )
-    $cleanTarget = if ($null -eq $TargetPath) { '' } else { $TargetPath.Trim().Trim('"') }
+    $cleanTarget = if ($null -eq $TargetPath) { '' } else { Resolve-MappedDriveToUnc ($TargetPath.Trim().Trim('"')) }
     if ([string]::IsNullOrWhiteSpace($cleanTarget)) { throw 'Catalog folder path is empty.' }
     $resolved = [System.IO.Path]::GetFullPath($cleanTarget)
     $metaFile = [System.IO.Path]::Combine($resolved, 'catalog.meta.json')
@@ -792,15 +870,21 @@ function Connect-CatalogStore {
 
 function Get-CatalogStatus {
     param($Ctx)
+    $pStats = Get-PortabilityStats -RawState $Ctx.RawState
     return @{
-        connected    = [bool]$Ctx.Connected
-        catalogPath  = $Ctx.CatalogPath
-        catalogName  = [string]$Ctx.State['catalogName']
-        readOnly     = [bool]$Ctx.ReadOnly
-        revision     = [int]$Ctx.Revision
-        opCount      = [int]$Ctx.OpCount
-        lastSyncedAt = [string]$Ctx.LastSyncedAt
-        error        = $Ctx.LastError
+        connected           = [bool]$Ctx.Connected
+        catalogPath         = $Ctx.CatalogPath
+        catalogName         = [string]$Ctx.State['catalogName']
+        readOnly            = [bool]$Ctx.ReadOnly
+        revision            = [int]$Ctx.Revision
+        opCount             = [int]$Ctx.OpCount
+        lastSyncedAt        = [string]$Ctx.LastSyncedAt
+        error               = $Ctx.LastError
+        portableMode        = [bool]$Ctx.PortableMode
+        portableItems       = [int]$pStats['portableItems']
+        absoluteItems       = [int]$pStats['absoluteItems']
+        portableStreamRules = [int]$pStats['portableStreamRules']
+        absoluteStreamRules = [int]$pStats['absoluteStreamRules']
     }
 }
 
@@ -824,7 +908,7 @@ function Apply-OpFileIfUnseen {
     }
     $opId = [string]$op['opId']
     if (-not $opId -or $Ctx.AppliedOpIds.ContainsKey($opId)) { return $false }
-    Invoke-ApplyCatalogOp -State $Ctx.State -Op $op
+    Invoke-ApplyCatalogOp -State $Ctx.RawState -Op $op
     $Ctx.AppliedOpIds[$opId] = $true
     return $true
 }
@@ -871,7 +955,7 @@ function Sync-CatalogStore {
         }
 
         # Deep clone snapshot via JSON roundtrip so SnapshotState stays untouched
-        $Ctx.State = ConvertFrom-SafeJson (ConvertTo-SafeJson $Ctx.SnapshotState)
+        $Ctx.RawState = ConvertFrom-SafeJson (ConvertTo-SafeJson $Ctx.SnapshotState)
         $Ctx.AppliedOpIds = @{}
         foreach ($k in $Ctx.SnapshotAppliedOpIds.psbase.Keys) { $Ctx.AppliedOpIds[$k] = $true }
         $Ctx.ProcessedFiles = @{}
@@ -903,7 +987,7 @@ function Sync-CatalogStore {
     }
 
     if ($needsReplay) {
-        $Ctx.State = ConvertFrom-SafeJson (ConvertTo-SafeJson $Ctx.SnapshotState)
+        $Ctx.RawState = ConvertFrom-SafeJson (ConvertTo-SafeJson $Ctx.SnapshotState)
         $Ctx.AppliedOpIds = @{}
         foreach ($k in $Ctx.SnapshotAppliedOpIds.psbase.Keys) { $Ctx.AppliedOpIds[$k] = $true }
         $Ctx.ProcessedFiles = @{}
@@ -918,15 +1002,114 @@ function Sync-CatalogStore {
         }
     }
 
-    if ($changed -and ($Ctx.State['channels'] -is [System.Collections.IDictionary])) {
-        foreach ($chObj in $Ctx.State['channels'].psbase.Values) {
+    if ($changed -and ($Ctx.RawState['channels'] -is [System.Collections.IDictionary])) {
+        foreach ($chObj in $Ctx.RawState['channels'].psbase.Values) {
             Normalize-ChannelObject -Channel $chObj
         }
     }
 
     $Ctx.LastSyncedAt = [DateTime]::UtcNow.ToString('o')
-    if ($changed) { $Ctx.Revision += 1 }
+    if ($changed) {
+        $Ctx.State = ConvertTo-HydratedState -RawState $Ctx.RawState -CatalogPath ([string]$Ctx.CatalogPath)
+        $Ctx.Revision += 1
+    }
     return $changed
+}
+
+function ConvertTo-DehydratedOpPayload {
+    param($Ctx, [string]$Type, $Payload)
+    if (-not $Ctx.CatalogPath -or -not ($Payload -is [System.Collections.IDictionary])) { return $Payload }
+    $catPath = [string]$Ctx.CatalogPath
+    $cloned = ConvertFrom-SafeJson (ConvertTo-SafeJson $Payload)
+
+    if ($Type -eq 'ITEMS_UPSERT' -and $cloned.ContainsKey('items')) {
+        foreach ($item in (Ensure-ArrayList $cloned['items'])) {
+            if (-not ($item -is [System.Collections.IDictionary])) { continue }
+            if ([string]$item['itemType'] -ne 'file') { continue }
+            $iid = [string]$item['id']
+            $allowSib = $false
+            if ($iid -and $Ctx.RawState['items'].ContainsKey($iid)) {
+                $exRawFp = [string]$Ctx.RawState['items'][$iid]['filePath']
+                if ((Test-IsPortableToken $exRawFp) -and $exRawFp.Contains('..')) { $allowSib = $true }
+            }
+            if ($item['filePath']) {
+                $item['filePath'] = ConvertTo-DehydratedPath -RawPath ([string]$item['filePath']) -CatalogPath $catPath -AllowSibling $allowSib
+            }
+            if ($item['metadata'] -is [System.Collections.IDictionary]) {
+                if ($item['metadata']['sidecarPath']) {
+                    $item['metadata']['sidecarPath'] = ConvertTo-DehydratedPath -RawPath ([string]$item['metadata']['sidecarPath']) -CatalogPath $catPath -AllowSibling $allowSib
+                }
+                if ($item['metadata']['sidecarPdfPath']) {
+                    $item['metadata']['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$item['metadata']['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $allowSib
+                }
+            }
+        }
+        return $cloned
+    }
+
+    if ($Type -eq 'ITEM_PATCH' -and ($cloned['patch'] -is [System.Collections.IDictionary])) {
+        $iid = [string]$cloned['itemId']
+        $allowSib = $false
+        if ($iid -and $Ctx.RawState['items'].ContainsKey($iid)) {
+            $exRawFp = [string]$Ctx.RawState['items'][$iid]['filePath']
+            if ((Test-IsPortableToken $exRawFp) -and $exRawFp.Contains('..')) { $allowSib = $true }
+        }
+        $patch = $cloned['patch']
+        if ($patch['filePath']) {
+            $patch['filePath'] = ConvertTo-DehydratedPath -RawPath ([string]$patch['filePath']) -CatalogPath $catPath -AllowSibling $allowSib
+        }
+        if ($patch['metadata'] -is [System.Collections.IDictionary]) {
+            if ($patch['metadata']['sidecarPath']) {
+                $patch['metadata']['sidecarPath'] = ConvertTo-DehydratedPath -RawPath ([string]$patch['metadata']['sidecarPath']) -CatalogPath $catPath -AllowSibling $allowSib
+            }
+            if ($patch['metadata']['sidecarPdfPath']) {
+                $patch['metadata']['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$patch['metadata']['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $allowSib
+            }
+        }
+        return $cloned
+    }
+
+    if ($Type -eq 'STREAM_RULE_UPSERT' -and ($cloned['rule'] -is [System.Collections.IDictionary])) {
+        $rule = $cloned['rule']
+        $rid = [string]$rule['id']
+        $allowSib = $false
+        if ($rid -and $Ctx.RawState['streamRules'].ContainsKey($rid)) {
+            $exRawRp = [string]$Ctx.RawState['streamRules'][$rid]['rootPath']
+            if ((Test-IsPortableToken $exRawRp) -and $exRawRp.Contains('..')) { $allowSib = $true }
+        }
+        if ($rule['rootPath']) {
+            $rule['rootPath'] = ConvertTo-DehydratedPath -RawPath ([string]$rule['rootPath']) -CatalogPath $catPath -AllowSibling $allowSib
+        }
+        return $cloned
+    }
+
+    if ($Type -eq 'PATHS_BULK_REPLACE') {
+        if ($cloned.ContainsKey('updates')) {
+            foreach ($u in (Ensure-ArrayList $cloned['updates'])) {
+                if (-not ($u -is [System.Collections.IDictionary])) { continue }
+                if ($u.ContainsKey('newPath') -and $null -ne $u['newPath']) {
+                    $u['newPath'] = ConvertTo-DehydratedPath -RawPath ([string]$u['newPath']) -CatalogPath $catPath -AllowSibling $false
+                }
+                if ($u.ContainsKey('sidecarPath') -and $null -ne $u['sidecarPath']) {
+                    $u['sidecarPath'] = ConvertTo-DehydratedPath -RawPath ([string]$u['sidecarPath']) -CatalogPath $catPath -AllowSibling $false
+                }
+                if ($u.ContainsKey('sidecarPdfPath') -and $null -ne $u['sidecarPdfPath']) {
+                    $u['sidecarPdfPath'] = ConvertTo-DehydratedPath -RawPath ([string]$u['sidecarPdfPath']) -CatalogPath $catPath -AllowSibling $false
+                }
+            }
+        }
+        if ($cloned.ContainsKey('streamRuleUpdates')) {
+            foreach ($ru in (Ensure-ArrayList $cloned['streamRuleUpdates'])) {
+                if (-not ($ru -is [System.Collections.IDictionary])) { continue }
+                if ($ru['rootPath']) {
+                    $ru['rootPath'] = ConvertTo-DehydratedPath -RawPath ([string]$ru['rootPath']) -CatalogPath $catPath -AllowSibling $false
+                }
+            }
+        }
+        return $cloned
+    }
+
+    return $Payload
 }
 
 function Add-CatalogOp {
@@ -945,13 +1128,14 @@ function Add-CatalogOp {
     }
     $seqStr = ([int]$Ctx['SameMsSeq']).ToString('000000')
 
+    $storedPayload = ConvertTo-DehydratedOpPayload -Ctx $Ctx -Type $Type -Payload $Payload
     $opId = [Guid]::NewGuid().ToString()
     $op = @{
         opId      = $opId
         timestamp = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
         author    = $Author
         type      = $Type
-        payload   = $Payload
+        payload   = $storedPayload
     }
 
     $compactTs = $msKey
@@ -1019,7 +1203,7 @@ function Invoke-CompactCatalog {
             schemaVersion = 1
             compactedAt   = [DateTime]::UtcNow.ToString('o')
             appliedOpIds  = $appliedList
-            state         = $Ctx.State
+            state         = $Ctx.RawState
         }
         Write-AtomicUtf8Text $snapFile (ConvertTo-SafeJson $snap)
 

@@ -65,7 +65,7 @@ function Discover-IndexableFiles {
     $sidecarImgExts = @('.jpg', '.jpeg', '.jpe', '.png', '.tif', '.tiff', '.bmp', '.webp', '.tga')
 
     foreach ($rawP in (Ensure-ArrayList $Options['paths'])) {
-        $trimmed = ([string]$rawP).Trim().Trim('"')
+        $trimmed = Resolve-MappedDriveToUnc (([string]$rawP).Trim().Trim('"'))
         if (-not $trimmed) { continue }
         if ($trimmed.Length -gt 3 -and -not ($trimmed -match '^\\\\[^\\]+\\[^\\]+\\?$')) {
             $trimmed = $trimmed.TrimEnd('\', '/')
@@ -406,23 +406,273 @@ function Get-PathReplacePreview {
     return ,$rows
 }
 
-function Invoke-PathReplaceApply {
+function Get-PathReplacePreviewDetailed {
     param($Ctx, $Params)
     $rows = Get-PathReplacePreview -Ctx $Ctx -Params $Params
-    $updates = New-Object System.Collections.ArrayList
-    $validCount = 0
-    foreach ($r in $rows) {
-        if ($r.targetExistsOnDisk) { $validCount++ }
-        [void]$updates.Add(@{
-            itemId  = $r.itemId
-            newPath = $r.newPath
-            status  = $(if ($r.targetExistsOnDisk) { 'valid' } else { 'broken_path' })
+    $find = [string]$Params['find']
+    $replace = [string]$Params['replace']
+    $ruleMatches = New-Object System.Collections.ArrayList
+    $sidecarMatches = 0
+    if ([string]::IsNullOrEmpty($find)) {
+        return @{ rows = $rows; streamRuleMatches = $ruleMatches; sidecarMatchCount = 0 }
+    }
+
+    $ci = if ($Params.ContainsKey('caseInsensitive')) { [bool]$Params['caseInsensitive'] } else { $true }
+    $opts = if ($ci) { [System.Text.RegularExpressions.RegexOptions]::IgnoreCase } else { [System.Text.RegularExpressions.RegexOptions]::None }
+    $re = New-Object System.Text.RegularExpressions.Regex([regex]::Escape($find), $opts)
+    $chFilter = [string]$Params['channelId']
+    $onlyBroken = [bool]$Params['onlyBroken']
+
+    foreach ($item in $Ctx.State['items'].psbase.Values) {
+        if ([string]$item['itemType'] -ne 'file') { continue }
+        if ($chFilter -and [string]$item['channelId'] -ne $chFilter) { continue }
+        if ($onlyBroken -and [string]$item['status'] -ne 'broken_path') { continue }
+        if ($item['metadata'] -is [System.Collections.IDictionary]) {
+            $sp = [string]$item['metadata']['sidecarPath']
+            if ($sp -and $re.IsMatch($sp) -and ($re.Replace($sp, $replace) -ne $sp)) { $sidecarMatches++ }
+            $spp = [string]$item['metadata']['sidecarPdfPath']
+            if ($spp -and $re.IsMatch($spp) -and ($re.Replace($spp, $replace) -ne $spp)) { $sidecarMatches++ }
+        }
+    }
+
+    foreach ($rule in $Ctx.State['streamRules'].psbase.Values) {
+        $rp = [string]$rule['rootPath']
+        if (-not $rp) { continue }
+        if ($chFilter -and [string]$rule['channelId'] -ne $chFilter) { continue }
+        if ($onlyBroken -and [System.IO.Directory]::Exists($rp)) { continue }
+        if (-not $re.IsMatch($rp)) { continue }
+        $newRp = $re.Replace($rp, $replace)
+        if ($newRp -eq $rp) { continue }
+        [void]$ruleMatches.Add(@{
+            ruleId             = $rule['id']
+            channelId          = $rule['channelId']
+            name               = $rule['name']
+            oldPath            = $rp
+            newPath            = $newRp
+            targetExistsOnDisk = [System.IO.Directory]::Exists($newRp)
         })
     }
-    if ($updates.Count -gt 0) {
-        Add-CatalogOp -Ctx $Ctx -Type 'PATHS_BULK_REPLACE' -Payload @{ updates = $updates } | Out-Null
+
+    return @{
+        rows              = $rows
+        streamRuleMatches = $ruleMatches
+        sidecarMatchCount = $sidecarMatches
     }
-    return @{ updatedCount = $updates.Count; validCount = $validCount }
+}
+
+function Invoke-PathReplaceApply {
+    param($Ctx, $Params)
+    $det = Get-PathReplacePreviewDetailed -Ctx $Ctx -Params $Params
+    $rows = $det['rows']
+    $ruleMatches = $det['streamRuleMatches']
+    $find = [string]$Params['find']
+    $replace = [string]$Params['replace']
+    if ([string]::IsNullOrEmpty($find)) {
+        return @{ updatedCount = 0; validCount = 0; sidecarsUpdatedCount = 0; streamRulesUpdatedCount = 0 }
+    }
+
+    $filterMap = $null
+    if ($Params.ContainsKey('itemIds') -and $null -ne $Params['itemIds']) {
+        $filterMap = @{}
+        foreach ($fid in (Ensure-ArrayList $Params['itemIds'])) { $filterMap[[string]$fid] = $true }
+    }
+
+    $ci = if ($Params.ContainsKey('caseInsensitive')) { [bool]$Params['caseInsensitive'] } else { $true }
+    $opts = if ($ci) { [System.Text.RegularExpressions.RegexOptions]::IgnoreCase } else { [System.Text.RegularExpressions.RegexOptions]::None }
+    $re = New-Object System.Text.RegularExpressions.Regex([regex]::Escape($find), $opts)
+    $chFilter = [string]$Params['channelId']
+    $onlyBroken = [bool]$Params['onlyBroken']
+
+    $updatesById = @{}
+    $validCount = 0
+    $selectedCount = 0
+    foreach ($r in $rows) {
+        $iid = [string]$r['itemId']
+        if ($null -ne $filterMap -and -not $filterMap.ContainsKey($iid)) { continue }
+        $selectedCount++
+        if ($r['targetExistsOnDisk']) { $validCount++ }
+        $updatesById[$iid] = @{
+            itemId  = $iid
+            newPath = [string]$r['newPath']
+            status  = $(if ($r['targetExistsOnDisk']) { 'valid' } else { 'broken_path' })
+        }
+    }
+
+    $sidecarsUpdated = 0
+    foreach ($item in $Ctx.State['items'].psbase.Values) {
+        if ([string]$item['itemType'] -ne 'file') { continue }
+        $iid = [string]$item['id']
+        if ($chFilter -and [string]$item['channelId'] -ne $chFilter) { continue }
+        if ($null -ne $filterMap -and -not $filterMap.ContainsKey($iid)) { continue }
+        if ($onlyBroken -and [string]$item['status'] -ne 'broken_path' -and -not $updatesById.ContainsKey($iid)) { continue }
+        if (-not ($item['metadata'] -is [System.Collections.IDictionary])) { continue }
+
+        $newSp = $null
+        $newSpp = $null
+        $sp = [string]$item['metadata']['sidecarPath']
+        if ($sp -and $re.IsMatch($sp)) {
+            $repSp = $re.Replace($sp, $replace)
+            if ($repSp -ne $sp) { $newSp = $repSp; $sidecarsUpdated++ }
+        }
+        $spp = [string]$item['metadata']['sidecarPdfPath']
+        if ($spp -and $re.IsMatch($spp)) {
+            $repSpp = $re.Replace($spp, $replace)
+            if ($repSpp -ne $spp) { $newSpp = $repSpp; $sidecarsUpdated++ }
+        }
+        if ($null -ne $newSp -or $null -ne $newSpp) {
+            if (-not $updatesById.ContainsKey($iid)) { $updatesById[$iid] = @{ itemId = $iid } }
+            if ($null -ne $newSp) { $updatesById[$iid]['sidecarPath'] = $newSp }
+            if ($null -ne $newSpp) { $updatesById[$iid]['sidecarPdfPath'] = $newSpp }
+        }
+    }
+
+    $updates = New-Object System.Collections.ArrayList
+    foreach ($u in $updatesById.psbase.Values) { [void]$updates.Add($u) }
+
+    $streamRuleUpdates = New-Object System.Collections.ArrayList
+    if ($null -eq $filterMap) {
+        foreach ($rm in $ruleMatches) {
+            [void]$streamRuleUpdates.Add(@{
+                ruleId   = [string]$rm['ruleId']
+                rootPath = [string]$rm['newPath']
+            })
+        }
+    }
+
+    if ($updates.Count -gt 0 -or $streamRuleUpdates.Count -gt 0) {
+        $opPayload = @{ updates = $updates }
+        if ($streamRuleUpdates.Count -gt 0) { $opPayload['streamRuleUpdates'] = $streamRuleUpdates }
+        Add-CatalogOp -Ctx $Ctx -Type 'PATHS_BULK_REPLACE' -Payload $opPayload | Out-Null
+    }
+    return @{
+        updatedCount            = $selectedCount
+        validCount              = $validCount
+        sidecarsUpdatedCount    = $sidecarsUpdated
+        streamRulesUpdatedCount = $streamRuleUpdates.Count
+    }
+}
+
+function Invoke-ConvertCatalogToPortable {
+    param($Ctx, $Params)
+    Sync-CatalogStore -Ctx $Ctx | Out-Null
+    if (-not $Ctx.Connected -or -not $Ctx.CatalogPath) {
+        throw 'No shared catalog is currently connected.'
+    }
+
+    $catPath = [string]$Ctx.CatalogPath
+    $dryRun = if ($Params.ContainsKey('dryRun')) { [bool]$Params['dryRun'] } else { $false }
+    $allowSib = if ($Params.ContainsKey('allowSiblingFolders')) { [bool]$Params['allowSiblingFolders'] } else { $false }
+    $convertUnc = if ($Params.ContainsKey('convertMappedToUnc')) { [bool]$Params['convertMappedToUnc'] } else { $true }
+    $compactAfter = if ($Params.ContainsKey('compactAfter')) { [bool]$Params['compactAfter'] } else { $true }
+
+    $itemUpdates = New-Object System.Collections.ArrayList
+    $ruleUpdates = New-Object System.Collections.ArrayList
+    $samples = New-Object System.Collections.ArrayList
+
+    $convertedItems = 0
+    $convertedSidecars = 0
+    $convertedRules = 0
+    $uncConverted = 0
+    $alreadyPortable = 0
+    $externalAbsolute = 0
+
+    foreach ($item in $Ctx.RawState['items'].psbase.Values) {
+        if ([string]$item['itemType'] -ne 'file') { continue }
+        $u = @{ itemId = [string]$item['id'] }
+        $changed = $false
+        $rawFp = [string]$item['filePath']
+
+        if (Test-IsPortableToken $rawFp) {
+            $alreadyPortable++
+        } else {
+            $afterUnc = if ($convertUnc) { Resolve-MappedDriveToUnc $rawFp } else { $rawFp }
+            if ($afterUnc -ne $rawFp) { $uncConverted++ }
+            $nextFp = ConvertTo-PortablePath -AbsPath $afterUnc -CatalogPath $catPath -AllowSibling $allowSib
+            if ($nextFp -ne $rawFp) {
+                $u['newPath'] = $nextFp
+                $liveFp = Resolve-PortablePath -StoredPath $nextFp -CatalogPath $catPath
+                if ([System.IO.File]::Exists($liveFp)) { $u['status'] = 'valid' }
+                $changed = $true
+                if (Test-IsPortableToken $nextFp) { $convertedItems++ } else { $externalAbsolute++ }
+                if ($samples.Count -lt 15) {
+                    [void]$samples.Add(@{ kind = 'item'; name = [string]$item['displayName']; from = $rawFp; to = $nextFp })
+                }
+            } else {
+                $externalAbsolute++
+            }
+        }
+
+        if ($item['metadata'] -is [System.Collections.IDictionary]) {
+            $rawSp = [string]$item['metadata']['sidecarPath']
+            if ($rawSp -and -not (Test-IsPortableToken $rawSp)) {
+                $afterUncSp = if ($convertUnc) { Resolve-MappedDriveToUnc $rawSp } else { $rawSp }
+                if ($afterUncSp -ne $rawSp) { $uncConverted++ }
+                $nextSp = ConvertTo-PortablePath -AbsPath $afterUncSp -CatalogPath $catPath -AllowSibling $allowSib
+                if ($nextSp -ne $rawSp) {
+                    $u['sidecarPath'] = $nextSp
+                    $changed = $true
+                    $convertedSidecars++
+                    if ($samples.Count -lt 15) {
+                        [void]$samples.Add(@{ kind = 'sidecar'; name = ("$($item['displayName']) (sidecar)"); from = $rawSp; to = $nextSp })
+                    }
+                }
+            }
+            $rawSpp = [string]$item['metadata']['sidecarPdfPath']
+            if ($rawSpp -and -not (Test-IsPortableToken $rawSpp)) {
+                $afterUncSpp = if ($convertUnc) { Resolve-MappedDriveToUnc $rawSpp } else { $rawSpp }
+                if ($afterUncSpp -ne $rawSpp) { $uncConverted++ }
+                $nextSpp = ConvertTo-PortablePath -AbsPath $afterUncSpp -CatalogPath $catPath -AllowSibling $allowSib
+                if ($nextSpp -ne $rawSpp) {
+                    $u['sidecarPdfPath'] = $nextSpp
+                    $changed = $true
+                    $convertedSidecars++
+                    if ($samples.Count -lt 15) {
+                        [void]$samples.Add(@{ kind = 'sidecar'; name = ("$($item['displayName']) (PDF sidecar)"); from = $rawSpp; to = $nextSpp })
+                    }
+                }
+            }
+        }
+
+        if ($changed) { [void]$itemUpdates.Add($u) }
+    }
+
+    foreach ($rule in $Ctx.RawState['streamRules'].psbase.Values) {
+        $rawRp = [string]$rule['rootPath']
+        if (-not $rawRp -or (Test-IsPortableToken $rawRp)) { continue }
+        $afterUncRp = if ($convertUnc) { Resolve-MappedDriveToUnc $rawRp } else { $rawRp }
+        if ($afterUncRp -ne $rawRp) { $uncConverted++ }
+        $nextRp = ConvertTo-PortablePath -AbsPath $afterUncRp -CatalogPath $catPath -AllowSibling $allowSib
+        if ($nextRp -ne $rawRp) {
+            [void]$ruleUpdates.Add(@{ ruleId = [string]$rule['id']; rootPath = $nextRp })
+            $convertedRules++
+            if ($samples.Count -lt 15) {
+                [void]$samples.Add(@{ kind = 'streamRule'; name = $(if ($rule['name']) { [string]$rule['name'] } else { [string]$rule['id'] }); from = $rawRp; to = $nextRp })
+            }
+        }
+    }
+
+    $compacted = $false
+    if (-not $dryRun -and ($itemUpdates.Count -gt 0 -or $ruleUpdates.Count -gt 0)) {
+        $opPayload = @{ updates = $itemUpdates }
+        if ($ruleUpdates.Count -gt 0) { $opPayload['streamRuleUpdates'] = $ruleUpdates }
+        Add-CatalogOp -Ctx $Ctx -Type 'PATHS_BULK_REPLACE' -Payload $opPayload | Out-Null
+        if ($compactAfter) {
+            $cRes = Invoke-CompactCatalog -Ctx $Ctx -Force $true
+            $compacted = [bool]$cRes['compacted']
+        }
+    }
+
+    return @{
+        dryRun               = $dryRun
+        convertedItems       = $convertedItems
+        convertedSidecars    = $convertedSidecars
+        convertedStreamRules = $convertedRules
+        uncConverted         = $uncConverted
+        alreadyPortable      = $alreadyPortable
+        externalAbsolute     = $externalAbsolute
+        compacted            = $compacted
+        sampleChanges        = $samples
+    }
 }
 
 function Invoke-SyncStreamRule {

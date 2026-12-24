@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AppWindow,
   Download,
+  FileCode2,
   HardDrive,
   HelpCircle,
   Layers,
@@ -12,9 +13,11 @@ import {
   Sparkles,
   Tags,
   Upload,
+  Usb,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+import type { ConvertPortableResult } from '../types/catalog';
 
 export const SettingsView: React.FC = () => {
   const status = useAppStore((s) => s.status);
@@ -30,6 +33,12 @@ export const SettingsView: React.FC = () => {
 
   const [compacting, setCompacting] = useState(false);
   const [installingShortcut, setInstallingShortcut] = useState(false);
+
+  const [allowSiblingFolders, setAllowSiblingFolders] = useState(false);
+  const [convertMappedToUnc, setConvertMappedToUnc] = useState(true);
+  const [portabilityBusy, setPortabilityBusy] = useState(false);
+  const [portablePreview, setPortablePreview] = useState<ConvertPortableResult | null>(null);
+  const [writingPortableCfg, setWritingPortableCfg] = useState(false);
 
   const [taxonomyText, setTaxonomyText] = useState('');
   const [taxonomyIsOverride, setTaxonomyIsOverride] = useState(false);
@@ -181,13 +190,75 @@ export const SettingsView: React.FC = () => {
     reader.readAsText(file);
   };
 
+  const handlePreviewPortable = async () => {
+    setPortabilityBusy(true);
+    try {
+      const res = await api.convertCatalogToPortable({
+        dryRun: true,
+        allowSiblingFolders,
+        convertMappedToUnc,
+        compactAfter: false,
+      });
+      setPortablePreview(res);
+      if (res.convertedItems === 0 && res.convertedSidecars === 0 && res.convertedStreamRules === 0 && res.uncConverted === 0) {
+        addToast('No additional paths can be converted with the current options.', 'info');
+      }
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPortabilityBusy(false);
+    }
+  };
+
+  const handleConvertPortable = async () => {
+    if (status?.readOnly) return;
+    setPortabilityBusy(true);
+    try {
+      const res = await api.convertCatalogToPortable({
+        dryRun: false,
+        allowSiblingFolders,
+        convertMappedToUnc,
+        compactAfter: true,
+      });
+      setPortablePreview(null);
+      await refreshCatalog();
+      const total = res.convertedItems + res.convertedSidecars + res.convertedStreamRules;
+      addToast(
+        total > 0 || res.uncConverted > 0
+          ? `Converted ${res.convertedItems} item(s), ${res.convertedSidecars} sidecar(s), ${res.convertedStreamRules} stream rule(s) to portable paths${res.compacted ? ' and compacted snapshot' : ''}`
+          : 'Catalog paths are already portable.',
+        'success'
+      );
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPortabilityBusy(false);
+    }
+  };
+
+  const handleWritePortableConfig = async () => {
+    setWritingPortableCfg(true);
+    try {
+      const res = await api.writePortableConfig();
+      await refreshCatalog();
+      addToast(
+        `Created portable uclassets.config.json pointing to ${res.sharedCatalogPath}. Relaunch UCLAssets from the drive to use Portable Mode.`,
+        'success'
+      );
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setWritingPortableCfg(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 820 }}>
       <div className="section-header">
         <div>
           <h1 className="page-title">Settings &amp; Shared Network Storage</h1>
           <p className="page-subtitle">
-            Configure the shared catalog folder, optimize sync files, or export portable backups.
+            Configure the shared catalog folder, optimize sync files, or prepare portable USB &amp; network libraries.
           </p>
         </div>
       </div>
@@ -239,6 +310,155 @@ export const SettingsView: React.FC = () => {
             <button className="btn" onClick={() => void handleCompact()} disabled={compacting}>
               <Layers size={14} /> {compacting ? 'Compacting...' : 'Compact Delta Log Now'}
             </button>
+          </div>
+        )}
+      </div>
+
+      {/* Library Portability & Network Paths */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Usb size={18} color="var(--accent-primary)" />
+            <div>
+              <strong>Library Portability &amp; Network Paths</strong>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 12, margin: '2px 0 0' }}>
+                Files inside your catalog&rsquo;s library folder are stored as portable{' '}
+                <code className="mono">@lib/</code> paths automatically, and mapped network drives (e.g.{' '}
+                <code className="mono">Z:\</code>) are resolved to UNC paths (<code className="mono">\\Server\Share</code>).
+              </p>
+            </div>
+          </div>
+          <span className="badge" style={{ flexShrink: 0 }}>
+            {status?.portableMode ? 'Portable Mode' : 'Standard Mode'}
+          </span>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, 1fr)',
+            gap: 12,
+            marginTop: 12,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Portable Item Paths (@lib/)</div>
+            <div className="mono" style={{ fontWeight: 600, color: 'var(--accent-success)' }}>
+              {status?.portableItems ?? 0}
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Absolute Item Paths</div>
+            <div className="mono" style={{ fontWeight: 600 }}>
+              {status?.absoluteItems ?? 0}
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Stream Rules (Portable / Abs)</div>
+            <div className="mono" style={{ fontWeight: 600 }}>
+              {status?.portableStreamRules ?? 0} / {status?.absoluteStreamRules ?? 0}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={allowSiblingFolders}
+              onChange={(e) => {
+                setAllowSiblingFolders(e.target.checked);
+                setPortablePreview(null);
+              }}
+            />
+            Also relativize sibling folders on the same drive/share (e.g.{' '}
+            <code className="mono">@lib/../RevitLibrary</code>)
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={convertMappedToUnc}
+              onChange={(e) => {
+                setConvertMappedToUnc(e.target.checked);
+                setPortablePreview(null);
+              }}
+            />
+            Resolve mapped network drive letters to UNC paths (<code className="mono">\\Server\Share</code>)
+          </label>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+          <button
+            className="btn"
+            onClick={() => void handlePreviewPortable()}
+            disabled={portabilityBusy || !status?.connected}
+          >
+            {portabilityBusy ? <Loader2 size={14} className="spin" /> : null}
+            Preview Conversion
+          </button>
+          {!status?.readOnly && (
+            <button
+              className="btn btn-primary"
+              onClick={() => void handleConvertPortable()}
+              disabled={portabilityBusy || !status?.connected}
+            >
+              Convert Existing Catalog to Portable Paths
+            </button>
+          )}
+          <button
+            className="btn"
+            onClick={() => void handleWritePortableConfig()}
+            disabled={writingPortableCfg || !status?.connected}
+          >
+            <FileCode2 size={14} />{' '}
+            {writingPortableCfg ? 'Writing...' : 'Create Portable uclassets.config.json'}
+          </button>
+        </div>
+
+        {portablePreview && (
+          <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+            <div style={{ fontSize: 12, marginBottom: 6 }}>
+              <strong>Preview:</strong> {portablePreview.convertedItems} item(s),{' '}
+              {portablePreview.convertedSidecars} sidecar(s), {portablePreview.convertedStreamRules} stream rule(s)
+              will become portable
+              {portablePreview.uncConverted > 0 ? ` (${portablePreview.uncConverted} mapped drive -> UNC)` : ''};{' '}
+              {portablePreview.alreadyPortable} already portable; {portablePreview.externalAbsolute} external/unchanged.
+            </div>
+            {portablePreview.sampleChanges.length > 0 && (
+              <div
+                style={{
+                  maxHeight: 180,
+                  overflowY: 'auto',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 6,
+                }}
+              >
+                <table className="data-table" style={{ tableLayout: 'fixed' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ width: '20%' }}>Target</th>
+                      <th style={{ width: '40%' }}>Current Stored Path</th>
+                      <th style={{ width: '40%' }}>Portable Path</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {portablePreview.sampleChanges.map((c, idx) => (
+                      <tr key={`${c.kind}-${idx}`}>
+                        <td style={{ wordBreak: 'break-word' }}>{c.name}</td>
+                        <td className="mono" style={{ fontSize: 11, wordBreak: 'break-all' }}>
+                          {c.from}
+                        </td>
+                        <td className="mono" style={{ fontSize: 11, wordBreak: 'break-all', color: 'var(--accent-success)' }}>
+                          {c.to}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>

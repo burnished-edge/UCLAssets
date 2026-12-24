@@ -1,4 +1,6 @@
 {
   "sharedCatalogPath": "\\\\YOUR-SERVER\\BIM-Library\\.uclassets",
-  "comment": "Copy this file to uclassets.config.json in the root UCLAssets folder (next to UCLAssets.vbs) to pre-seed a default network catalog path for all users."
+  "portable": false,
+  "portableDataDir": ".\\.uclassets-local",
+  "comment": "Copy to uclassets.config.json next to UCLAssets.vbs. For a shared network catalog, leave portable=false and set sharedCatalogPath to a UNC path. For a self-contained USB / portable drive, set portable=true and use a relative sharedCatalogPath such as .\\Library\\.uclassets (or ..\\.uclassets); UCLAssets will store local settings, personal palettes, and thumbnail cache in portableDataDir instead of %LOCALAPPDATA%."
 }

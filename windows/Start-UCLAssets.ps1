@@ -13,6 +13,30 @@ $WebDir = Join-Path $ScriptDir 'web'
 
 $LocalAppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
 $LogDir = Join-Path $LocalAppDataDir 'UCLAssets'
+$PortableSeedCandidates = @(
+    (Join-Path $AppRoot 'uclassets.config.json'),
+    (Join-Path $AppRoot 'windows\uclassets.config.json'),
+    (Join-Path $AppRoot 'app\uclassets.config.json')
+)
+foreach ($pSeedFile in $PortableSeedCandidates) {
+    if ([System.IO.File]::Exists($pSeedFile)) {
+        try {
+            $pSeedRaw = [System.IO.File]::ReadAllText($pSeedFile, [System.Text.Encoding]::UTF8)
+            $pSeedObj = $pSeedRaw | ConvertFrom-Json
+            if ($null -ne $pSeedObj -and $pSeedObj.portable -eq $true) {
+                $pSeedDir = Split-Path -Parent $pSeedFile
+                $pDataRel = if ($pSeedObj.portableDataDir) { [string]$pSeedObj.portableDataDir } else { '.uclassets-local' }
+                $pDataNorm = $pDataRel.Trim().Replace('/', '\')
+                if ($pDataNorm -match '^[a-zA-Z]:([\\/]|$)' -or $pDataNorm.StartsWith('\\')) {
+                    $LogDir = $pDataNorm
+                } else {
+                    $LogDir = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($pSeedDir, $pDataNorm))
+                }
+            }
+            break
+        } catch {}
+    }
+}
 $StartupLog = Join-Path $LogDir 'startup.log'
 $RunningLockFile = Join-Path $LogDir 'running.json'
 
@@ -111,6 +135,7 @@ $script:DragTrayProc = $null
 try {
     Write-StartupLog "Launching UCLAssets (ScriptDir=$ScriptDir, PID=$PID)"
 
+    . (Join-Path $ScriptDir 'lib\PathPortability.ps1')
     . (Join-Path $ScriptDir 'lib\CatalogStore.ps1')
     . (Join-Path $ScriptDir 'lib\AecTaxonomy.ps1')
     . (Join-Path $ScriptDir 'lib\AecParsers.ps1')

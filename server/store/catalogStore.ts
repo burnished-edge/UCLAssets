@@ -10,8 +10,22 @@ import type {
   CatalogOpType,
   CatalogState,
   CatalogStatus,
+  ContentItem,
   Palette,
+  StreamRule,
+  WritePortableConfigResult,
 } from '../../src/types/catalog.js';
+import {
+  computePortabilityStats,
+  computePortableRelativeDir,
+  dehydrateItem,
+  dehydrateStreamRule,
+  hydrateCatalogState,
+  isPortableToken,
+  resolveConfigRelativePath,
+  resolveMappedDriveToUnc,
+  toPortablePath,
+} from '../utils/pathPortability.js';
 import { applyOp, createEmptyCatalogState } from './stateReducer.js';
 
 export class ReadOnlyCatalogError extends Error {
@@ -74,13 +88,21 @@ export function resolveAppRoot(): string {
   return process.env.UCLASSETS_APP_ROOT ? path.resolve(process.env.UCLASSETS_APP_ROOT) : process.cwd();
 }
 
+interface SeedConfigFile {
+  sharedCatalogPath?: string;
+  portable?: boolean;
+  portableDataDir?: string;
+}
+
 export class CatalogStore extends EventEmitter {
   private readonly configDir: string;
   private readonly configFile: string;
   private readonly personalPalettesFile: string;
   private readonly appRoot: string;
+  private portableMode = false;
 
   private config: AppConfig;
+  private rawState: CatalogState = createEmptyCatalogState();
   private state: CatalogState = createEmptyCatalogState();
   private snapshotState: CatalogState = createEmptyCatalogState();
   private snapshotAppliedOpIds = new Set<string>();
@@ -101,12 +123,21 @@ export class CatalogStore extends EventEmitter {
 
   constructor(opts?: { configDir?: string; appRoot?: string }) {
     super();
-    this.configDir = opts?.configDir ? path.resolve(opts.configDir) : resolveConfigDir();
     this.appRoot = opts?.appRoot ? path.resolve(opts.appRoot) : resolveAppRoot();
+    const seedInfo = this.findSeedConfig();
+
+    if (seedInfo && seedInfo.seed.portable === true) {
+      this.portableMode = true;
+      const rawDataDir = seedInfo.seed.portableDataDir?.trim() || '.uclassets-local';
+      this.configDir = resolveConfigRelativePath(rawDataDir, seedInfo.seedDir);
+    } else {
+      this.configDir = opts?.configDir ? path.resolve(opts.configDir) : resolveConfigDir();
+    }
+
     fs.mkdirSync(this.configDir, { recursive: true });
     this.configFile = path.join(this.configDir, 'config.json');
     this.personalPalettesFile = path.join(this.configDir, 'personal_palettes.json');
-    this.config = this.loadOrInitConfig();
+    this.config = this.loadOrInitConfig(seedInfo);
     fs.mkdirSync(path.join(this.config.localCacheDir, 'thumbs'), { recursive: true });
 
     if (this.config.sharedCatalogPath) {
@@ -119,7 +150,30 @@ export class CatalogStore extends EventEmitter {
     }
   }
 
-  private loadOrInitConfig(): AppConfig {
+  private findSeedConfig(): { seedFile: string; seedDir: string; seed: SeedConfigFile } | null {
+    const seedCandidates = [
+      path.join(this.appRoot, 'uclassets.config.json'),
+      path.join(this.appRoot, 'windows', 'uclassets.config.json'),
+      path.join(this.appRoot, 'app', 'uclassets.config.json'),
+    ];
+    for (const seedFile of seedCandidates) {
+      if (fs.existsSync(seedFile)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(seedFile, 'utf8')) as SeedConfigFile;
+          if (parsed && typeof parsed === 'object') {
+            return { seedFile, seedDir: path.dirname(seedFile), seed: parsed };
+          }
+        } catch {
+          // ignore malformed seed file
+        }
+      }
+    }
+    return null;
+  }
+
+  private loadOrInitConfig(
+    seedInfo: { seedFile: string; seedDir: string; seed: SeedConfigFile } | null
+  ): AppConfig {
     const defaultCache = path.join(this.configDir, 'cache');
     let loaded: Partial<AppConfig> = {};
     if (fs.existsSync(this.configFile)) {
@@ -130,34 +184,21 @@ export class CatalogStore extends EventEmitter {
       }
     }
 
-    // Fallback to <appRoot>/uclassets.config.json (plus legacy windows/ or app/ subdirs) if user hasn't configured one yet
-    if (!loaded.sharedCatalogPath) {
-      const seedCandidates = [
-        path.join(this.appRoot, 'uclassets.config.json'),
-        path.join(this.appRoot, 'windows', 'uclassets.config.json'),
-        path.join(this.appRoot, 'app', 'uclassets.config.json'),
-      ];
-      for (const seedFile of seedCandidates) {
-        if (fs.existsSync(seedFile)) {
-          try {
-            const seed = JSON.parse(fs.readFileSync(seedFile, 'utf8')) as { sharedCatalogPath?: string };
-            if (seed.sharedCatalogPath && typeof seed.sharedCatalogPath === 'string') {
-              loaded.sharedCatalogPath = seed.sharedCatalogPath;
-              break;
-            }
-          } catch {
-            // ignore malformed seed file
-          }
-        }
-      }
+    let sharedCatalogPath = loaded.sharedCatalogPath ?? null;
+    if (this.portableMode && seedInfo?.seed.sharedCatalogPath) {
+      // Always resolve relative portable catalog path fresh against current drive/folder
+      sharedCatalogPath = resolveConfigRelativePath(seedInfo.seed.sharedCatalogPath, seedInfo.seedDir);
+    } else if (!sharedCatalogPath && seedInfo?.seed.sharedCatalogPath) {
+      sharedCatalogPath = resolveConfigRelativePath(seedInfo.seed.sharedCatalogPath, seedInfo.seedDir);
     }
 
     const cfg: AppConfig = {
-      sharedCatalogPath: loaded.sharedCatalogPath ?? null,
-      localCacheDir: loaded.localCacheDir || defaultCache,
+      sharedCatalogPath,
+      localCacheDir: this.portableMode ? defaultCache : loaded.localCacheDir || defaultCache,
       theme: loaded.theme === 'light' ? 'light' : 'dark',
       showTooltips: loaded.showTooltips !== false,
       recentCatalogs: Array.isArray(loaded.recentCatalogs) ? loaded.recentCatalogs : [],
+      portableMode: this.portableMode,
     };
     this.saveConfig(cfg);
     return cfg;
@@ -192,7 +233,43 @@ export class CatalogStore extends EventEmitter {
   }
 
   public getConfig(): AppConfig {
-    return { ...this.config };
+    return { ...this.config, portableMode: this.portableMode };
+  }
+
+  public getAppRoot(): string {
+    return this.appRoot;
+  }
+
+  public isPortableMode(): boolean {
+    return this.portableMode;
+  }
+
+  public writePortableConfig(opts?: { portableDataDir?: string }): WritePortableConfigResult {
+    if (!this.connected || !this.catalogPath) {
+      throw new Error('Connect to a catalog before creating a portable uclassets.config.json.');
+    }
+    const relCatalog = computePortableRelativeDir(this.appRoot, this.catalogPath);
+    if (!relCatalog) {
+      throw new Error(
+        `App folder (${this.appRoot}) and catalog (${this.catalogPath}) are on different drives or network shares. Copy the UCLAssets folder onto the same portable drive as your catalog first.`
+      );
+    }
+    const portableDataDir = opts?.portableDataDir?.trim() || (process.platform === 'win32' ? '.\\.uclassets-local' : './.uclassets-local');
+    const configPath = path.join(this.appRoot, 'uclassets.config.json');
+    const payload = {
+      portable: true,
+      sharedCatalogPath: relCatalog,
+      portableDataDir,
+    };
+    this.writeAtomicText(configPath, JSON.stringify(payload, null, 2));
+    this.portableMode = true;
+    this.config = { ...this.config, portableMode: true };
+    return {
+      ok: true,
+      configPath,
+      sharedCatalogPath: relCatalog,
+      portableDataDir,
+    };
   }
 
   public updatePreferences(prefs: { theme?: 'dark' | 'light'; showTooltips?: boolean }): AppConfig {
@@ -213,6 +290,7 @@ export class CatalogStore extends EventEmitter {
   }
 
   public getStatus(): CatalogStatus {
+    const stats = computePortabilityStats(this.rawState);
     return {
       connected: this.connected,
       catalogPath: this.catalogPath,
@@ -222,6 +300,11 @@ export class CatalogStore extends EventEmitter {
       opCount: this.lastOpCount,
       lastSyncedAt: this.lastSyncedAt,
       error: this.lastError,
+      portableMode: this.portableMode,
+      portableItems: stats.portableItems,
+      absoluteItems: stats.absoluteItems,
+      portableStreamRules: stats.portableStreamRules,
+      absoluteStreamRules: stats.absoluteStreamRules,
     };
   }
 
@@ -229,8 +312,12 @@ export class CatalogStore extends EventEmitter {
     return this.state;
   }
 
+  public getRawState(): CatalogState {
+    return this.rawState;
+  }
+
   public testCatalogPath(rawPath: string): TestPathResult {
-    const trimmed = String(rawPath ?? '').trim();
+    const trimmed = resolveMappedDriveToUnc(String(rawPath ?? '').trim());
     if (!trimmed) {
       return { valid: false, exists: false, initialized: false, writable: false, error: 'Path is empty.' };
     }
@@ -321,7 +408,8 @@ export class CatalogStore extends EventEmitter {
     createIfMissing = true,
     catalogName = 'UCLAssets Shared Catalog'
   ): CatalogStatus {
-    const targetPath = path.resolve(String(rawPath ?? '').trim());
+    const normalizedInput = resolveMappedDriveToUnc(String(rawPath ?? '').trim());
+    const targetPath = normalizedInput ? path.resolve(normalizedInput) : '';
     if (!targetPath) {
       throw new Error('Catalog path cannot be empty.');
     }
@@ -446,7 +534,7 @@ export class CatalogStore extends EventEmitter {
         this.snapshotAppliedOpIds = new Set();
       }
 
-      this.state = this.snapshotState;
+      this.rawState = this.snapshotState;
       this.appliedOpIds = new Set(this.snapshotAppliedOpIds);
       this.processedFiles.clear();
       this.lastFilenameApplied = '';
@@ -481,7 +569,7 @@ export class CatalogStore extends EventEmitter {
     }
 
     if (needsFullReplay) {
-      this.state = this.snapshotState;
+      this.rawState = this.snapshotState;
       this.appliedOpIds = new Set(this.snapshotAppliedOpIds);
       this.processedFiles.clear();
       this.lastFilenameApplied = '';
@@ -498,6 +586,7 @@ export class CatalogStore extends EventEmitter {
 
     this.lastSyncedAt = new Date().toISOString();
     if (changed) {
+      this.state = hydrateCatalogState(this.rawState, this.catalogPath);
       this.revision += 1;
       this.emit('updated', this.getStatus());
     }
@@ -530,9 +619,105 @@ export class CatalogStore extends EventEmitter {
     if (!op || !op.opId || this.appliedOpIds.has(op.opId)) {
       return false;
     }
-    this.state = applyOp(this.state, op);
+    this.rawState = applyOp(this.rawState, op);
     this.appliedOpIds.add(op.opId);
     return true;
+  }
+
+  private dehydratePathForStorage(rawPath: string, allowSibling = false): string {
+    if (!rawPath || !this.catalogPath) return rawPath;
+    if (isPortableToken(rawPath)) return rawPath;
+    return toPortablePath(resolveMappedDriveToUnc(rawPath), this.catalogPath, allowSibling);
+  }
+
+  private dehydrateOpPayload<T>(type: CatalogOpType, payload: T): T {
+    if (!this.catalogPath || !payload || typeof payload !== 'object') return payload;
+    const p = payload as Record<string, unknown>;
+
+    if (type === 'ITEMS_UPSERT' && Array.isArray(p.items)) {
+      const nextItems = (p.items as ContentItem[]).map((item) => {
+        if (!item || item.itemType !== 'file') return item;
+        const existingRaw = this.rawState.items[item.id];
+        const allowSibling = Boolean(
+          existingRaw && isPortableToken(existingRaw.filePath) && existingRaw.filePath.includes('..')
+        );
+        return dehydrateItem(item, this.catalogPath, allowSibling);
+      });
+      return { ...p, items: nextItems } as T;
+    }
+
+    if (type === 'ITEM_PATCH' && p.patch && typeof p.patch === 'object') {
+      const itemId = String(p.itemId ?? '');
+      const existingRaw = this.rawState.items[itemId];
+      const allowSibling = Boolean(
+        existingRaw && isPortableToken(existingRaw.filePath) && existingRaw.filePath.includes('..')
+      );
+      const patch = { ...(p.patch as Record<string, unknown>) };
+      if (typeof patch.filePath === 'string') {
+        patch.filePath = this.dehydratePathForStorage(patch.filePath, allowSibling);
+      }
+      if (patch.metadata && typeof patch.metadata === 'object') {
+        const meta = { ...(patch.metadata as Record<string, unknown>) };
+        if (typeof meta.sidecarPath === 'string') {
+          meta.sidecarPath = this.dehydratePathForStorage(meta.sidecarPath, allowSibling);
+        }
+        if (typeof meta.sidecarPdfPath === 'string') {
+          meta.sidecarPdfPath = this.dehydratePathForStorage(meta.sidecarPdfPath, allowSibling);
+        }
+        patch.metadata = meta;
+      }
+      return { ...p, patch } as T;
+    }
+
+    if (type === 'STREAM_RULE_UPSERT' && p.rule && typeof p.rule === 'object') {
+      const rule = p.rule as StreamRule;
+      const existingRaw = this.rawState.streamRules[rule.id];
+      const allowSibling = Boolean(
+        existingRaw && isPortableToken(existingRaw.rootPath) && existingRaw.rootPath.includes('..')
+      );
+      return {
+        ...p,
+        rule: dehydrateStreamRule(rule, this.catalogPath, allowSibling),
+      } as T;
+    }
+
+    if (type === 'PATHS_BULK_REPLACE') {
+      const nextPayload: Record<string, unknown> = { ...p };
+      if (Array.isArray(p.updates)) {
+        nextPayload.updates = (
+          p.updates as Array<{
+            itemId: string;
+            newPath?: string;
+            status?: string;
+            sidecarPath?: string;
+            sidecarPdfPath?: string;
+          }>
+        ).map((u) => {
+          const out = { ...u };
+          if (typeof out.newPath === 'string') {
+            out.newPath = this.dehydratePathForStorage(out.newPath, false);
+          }
+          if (typeof out.sidecarPath === 'string') {
+            out.sidecarPath = this.dehydratePathForStorage(out.sidecarPath, false);
+          }
+          if (typeof out.sidecarPdfPath === 'string') {
+            out.sidecarPdfPath = this.dehydratePathForStorage(out.sidecarPdfPath, false);
+          }
+          return out;
+        });
+      }
+      if (Array.isArray(p.streamRuleUpdates)) {
+        nextPayload.streamRuleUpdates = (
+          p.streamRuleUpdates as Array<{ ruleId: string; rootPath: string }>
+        ).map((ru) => ({
+          ...ru,
+          rootPath: this.dehydratePathForStorage(ru.rootPath, false),
+        }));
+      }
+      return nextPayload as T;
+    }
+
+    return payload;
   }
 
   public appendOp<T = Record<string, unknown>>(
@@ -556,12 +741,13 @@ export class CatalogStore extends EventEmitter {
     }
     const opIso = new Date(nowMs).toISOString();
 
+    const storedPayload = this.dehydrateOpPayload(type, payload);
     const op: CatalogOp<T> = {
       opId: uuidv4(),
       timestamp: opIso,
       author,
       type,
-      payload,
+      payload: storedPayload,
     };
 
     const opsDir = path.join(this.catalogPath, 'ops');
@@ -649,7 +835,7 @@ export class CatalogStore extends EventEmitter {
 
       const now = Date.now();
       const graceMs = force ? 1000 : OP_GRACE_WINDOW_MS;
-      const compactedState = this.state;
+      const compactedState = this.rawState;
       const compactedAppliedIds = Array.from(this.appliedOpIds);
 
       const snapshot: SnapshotFile = {
@@ -763,7 +949,7 @@ export class CatalogStore extends EventEmitter {
     this.sync();
     return {
       exportedAt: new Date().toISOString(),
-      catalogState: this.state,
+      catalogState: this.rawState,
       personalPalettes: this.getPersonalPalettes(),
     };
   }

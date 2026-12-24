@@ -68,6 +68,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       '/api/files/verify-paths',
       '/api/paths/replace-preview',
       '/api/paths/replace-apply',
+      '/api/paths/convert-portable',
+      '/api/config/write-portable-config',
       '/api/url/metadata',
       '/api/stream/sync/',
       '/api/drag-tray/items',
@@ -97,7 +99,21 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     const startPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'Start-UCLAssets.ps1'), 'utf8');
     expect(startPs1).toContain('running.json');
     expect(startPs1).toContain('ClosingRequestedUtc');
+    expect(startPs1).toContain('PathPortability.ps1');
     expect(startPs1).toContain('AecTaxonomy.ps1');
+
+    const pathPort = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'PathPortability.ps1'), 'utf8');
+    expect(pathPort).toContain('Resolve-MappedDriveToUnc');
+    expect(pathPort).toContain('Get-PSDrive');
+    expect(pathPort).toContain('ConvertTo-PortablePath');
+    expect(pathPort).toContain('Resolve-PortablePath');
+    expect(pathPort).toContain('ConvertTo-HydratedState');
+    expect(pathPort).toContain('Get-PortabilityStats');
+
+    const catalogStorePs1 = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'CatalogStore.ps1'), 'utf8');
+    expect(catalogStorePs1).toContain('ConvertTo-DehydratedOpPayload');
+    expect(catalogStorePs1).toContain('Write-PortableConfigFile');
+    expect(catalogStorePs1).toContain('streamRuleUpdates');
 
     const aecParsers = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'AecParsers.ps1'), 'utf8');
     expect(aecParsers).toContain('Array]::IndexOf');
@@ -121,6 +137,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(psIndexer).toContain('_uclassets_export_log.txt');
     expect(psIndexer).toContain('Test-IsRevitTypeCatalogTxt');
     expect(psIndexer).toContain('Merge-AutoTagsWithSuppression');
+    expect(psIndexer).toContain('Get-PathReplacePreviewDetailed');
+    expect(psIndexer).toContain('Invoke-ConvertCatalogToPortable');
 
     expect(fs.existsSync(path.join(ROOT, 'data', 'aec-taxonomy.default.json'))).toBe(true);
 

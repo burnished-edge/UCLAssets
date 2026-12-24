@@ -184,7 +184,11 @@ export const api = {
     channelId?: string;
     onlyBroken?: boolean;
   }) =>
-    apiRequest<{ rows: PathReplacePreviewRow[] }>('/api/paths/replace-preview', {
+    apiRequest<{
+      rows: PathReplacePreviewRow[];
+      streamRuleMatches?: import('../types/catalog').StreamRuleReplacePreviewRow[];
+      sidecarMatchCount?: number;
+    }>('/api/paths/replace-preview', {
       method: 'POST',
       body: JSON.stringify(params),
     }),
@@ -199,11 +203,38 @@ export const api = {
     apiRequest<{
       updatedCount: number;
       validCount: number;
+      sidecarsUpdatedCount?: number;
+      streamRulesUpdatedCount?: number;
       status: CatalogStatus;
       catalog: CatalogState;
     }>('/api/paths/replace-apply', {
       method: 'POST',
       body: JSON.stringify(params),
+    }),
+  convertCatalogToPortable: (params?: {
+    dryRun?: boolean;
+    allowSiblingFolders?: boolean;
+    convertMappedToUnc?: boolean;
+    compactAfter?: boolean;
+  }) =>
+    apiRequest<
+      import('../types/catalog').ConvertPortableResult & {
+        status: CatalogStatus;
+        catalog: CatalogState;
+      }
+    >('/api/paths/convert-portable', {
+      method: 'POST',
+      body: JSON.stringify(params ?? {}),
+    }),
+  writePortableConfig: (params?: { portableDataDir?: string }) =>
+    apiRequest<
+      import('../types/catalog').WritePortableConfigResult & {
+        config: AppConfig;
+        status: CatalogStatus;
+      }
+    >('/api/config/write-portable-config', {
+      method: 'POST',
+      body: JSON.stringify(params ?? {}),
     }),
   fetchUrlMetadata: (url: string) =>
     apiRequest<{

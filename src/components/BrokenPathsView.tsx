@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw, Replace } from 'lucide-react';
 import { api } from '../api/client';
 import { getSortedChannels, useAppStore } from '../store/useAppStore';
-import type { PathReplacePreviewRow } from '../types/catalog';
+import type { PathReplacePreviewRow, StreamRuleReplacePreviewRow } from '../types/catalog';
 
 export const BrokenPathsView: React.FC = () => {
   const catalog = useAppStore((s) => s.catalog);
@@ -17,6 +17,8 @@ export const BrokenPathsView: React.FC = () => {
   const [channelScope, setChannelScope] = useState('');
   const [onlyBroken, setOnlyBroken] = useState(true);
   const [previewRows, setPreviewRows] = useState<PathReplacePreviewRow[] | null>(null);
+  const [previewRules, setPreviewRules] = useState<StreamRuleReplacePreviewRow[]>([]);
+  const [previewSidecarCount, setPreviewSidecarCount] = useState(0);
   const [applying, setApplying] = useState(false);
 
   const channels = getSortedChannels(catalog);
@@ -56,13 +58,15 @@ export const BrokenPathsView: React.FC = () => {
         onlyBroken,
       });
       setPreviewRows(res.rows);
+      setPreviewRules(res.streamRuleMatches ?? []);
+      setPreviewSidecarCount(res.sidecarMatchCount ?? 0);
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
     }
   };
 
   const handleApplyReplace = async () => {
-    if (!previewRows || previewRows.length === 0) return;
+    if (!previewRows && previewRules.length === 0 && previewSidecarCount === 0) return;
     setApplying(true);
     try {
       const res = await api.applyPathReplace({
@@ -74,8 +78,14 @@ export const BrokenPathsView: React.FC = () => {
       });
       await refreshCatalog();
       setPreviewRows(null);
+      setPreviewRules([]);
+      setPreviewSidecarCount(0);
+      const extras: string[] = [];
+      if (res.sidecarsUpdatedCount) extras.push(`${res.sidecarsUpdatedCount} sidecar(s)`);
+      if (res.streamRulesUpdatedCount) extras.push(`${res.streamRulesUpdatedCount} stream rule(s)`);
+      const extraText = extras.length > 0 ? ` + ${extras.join(', ')}` : '';
       addToast(
-        `Updated ${res.updatedCount} path(s); ${res.validCount} now resolve cleanly on disk`,
+        `Updated ${res.updatedCount} item path(s)${extraText}; ${res.validCount} now resolve cleanly on disk`,
         'success'
       );
     } catch (err) {
@@ -85,13 +95,17 @@ export const BrokenPathsView: React.FC = () => {
     }
   };
 
+  const totalPreviewMatches = (previewRows?.length ?? 0) + previewRules.length + previewSidecarCount;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="section-header">
         <div>
           <h1 className="page-title">Broken Paths Monitor &amp; Bulk Path Repair</h1>
           <p className="page-subtitle">
-            Detect missing files after drive migrations and repair path prefixes in bulk.
+            Detect missing files after drive migrations and repair item, sidecar, and Stream Rule paths in bulk.
+            Paths inside your catalog&rsquo;s library folder are automatically saved as portable{' '}
+            <code className="mono">@lib/</code> references.
           </p>
         </div>
 
@@ -175,16 +189,20 @@ export const BrokenPathsView: React.FC = () => {
           <div style={{ marginTop: 14 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
               <strong>
-                Preview ({previewRows.length} match(es),{' '}
-                {previewRows.filter((r) => r.targetExistsOnDisk).length} verified on disk)
+                Preview ({previewRows.length} item(s),{' '}
+                {previewRows.filter((r) => r.targetExistsOnDisk).length} verified on disk
+                {previewSidecarCount > 0 ? `, ${previewSidecarCount} sidecar(s)` : ''}
+                {previewRules.length > 0 ? `, ${previewRules.length} Stream Rule(s)` : ''})
               </strong>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={previewRows.length === 0 || applying}
+                disabled={totalPreviewMatches === 0 || applying}
                 onClick={() => void handleApplyReplace()}
               >
-                {applying ? 'Applying...' : `Apply to ${previewRows.length} Item(s)`}
+                {applying
+                  ? 'Applying...'
+                  : `Apply to ${previewRows.length} Item(s)${previewRules.length > 0 ? ` + ${previewRules.length} Rule(s)` : ''}`}
               </button>
             </div>
             {previewRows.length > 0 && (
@@ -229,6 +247,52 @@ export const BrokenPathsView: React.FC = () => {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+            {previewRules.length > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                  Matching Stream Rules ({previewRules.length})
+                </div>
+                <div
+                  style={{
+                    maxHeight: 140,
+                    overflowY: 'auto',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 6,
+                  }}
+                >
+                  <table className="data-table" style={{ tableLayout: 'fixed' }}>
+                    <thead>
+                      <tr>
+                        <th style={{ width: '20%' }}>Rule</th>
+                        <th style={{ width: '34%' }}>Old Root</th>
+                        <th style={{ width: '34%' }}>New Root</th>
+                        <th style={{ width: '12%' }}>Disk</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {previewRules.map((r) => (
+                        <tr key={r.ruleId}>
+                          <td>{r.name || r.ruleId}</td>
+                          <td className="mono" style={{ fontSize: 11, wordBreak: 'break-all' }}>
+                            {r.oldPath}
+                          </td>
+                          <td className="mono" style={{ fontSize: 11, wordBreak: 'break-all' }}>
+                            {r.newPath}
+                          </td>
+                          <td>
+                            {r.targetExistsOnDisk ? (
+                              <span style={{ color: 'var(--accent-success)', fontWeight: 600 }}>Found</span>
+                            ) : (
+                              <span style={{ color: 'var(--accent-danger)' }}>Missing</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>

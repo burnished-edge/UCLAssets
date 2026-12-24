@@ -259,6 +259,13 @@ function Invoke-HandleHttpClient {
                 personalPalettes = (Get-PersonalPalettesList $Ctx)
             }
         }
+        elseif ($pathname -eq '/api/config/write-portable-config' -and $method -eq 'POST') {
+            $pDir = if ($bodyObj['portableDataDir']) { [string]$bodyObj['portableDataDir'] } else { '' }
+            $res = Write-PortableConfigFile -Ctx $Ctx -PortableDataDir $pDir
+            $res['config'] = $Ctx.Config
+            $res['status'] = Get-CatalogStatus $Ctx
+            Send-HttpJson $stream 200 $res
+        }
         elseif ($pathname -eq '/api/catalog' -and $method -eq 'GET') {
             Sync-CatalogStore -Ctx $Ctx | Out-Null
             Send-HttpJson $stream 200 @{
@@ -403,9 +410,9 @@ function Invoke-HandleHttpClient {
             if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.FileName) {
                 $candidate = [System.IO.Path]::GetDirectoryName($dlg.FileName)
                 if ([System.IO.Directory]::Exists($dlg.FileName)) {
-                    $chosen = $dlg.FileName
+                    $chosen = Resolve-MappedDriveToUnc $dlg.FileName
                 } elseif ($candidate -and [System.IO.Directory]::Exists($candidate)) {
-                    $chosen = $candidate
+                    $chosen = Resolve-MappedDriveToUnc $candidate
                 }
             }
             $dlg.Dispose()
@@ -419,11 +426,16 @@ function Invoke-HandleHttpClient {
             $dlg = New-Object System.Windows.Forms.OpenFileDialog
             $dlg.Multiselect = $true
             $res = $dlg.ShowDialog($owner)
-            $paths = if ($res -eq [System.Windows.Forms.DialogResult]::OK) { @($dlg.FileNames) } else { @() }
+            $pathsList = New-Object System.Collections.ArrayList
+            if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
+                foreach ($pf in @($dlg.FileNames)) {
+                    [void]$pathsList.Add((Resolve-MappedDriveToUnc ([string]$pf)))
+                }
+            }
             $dlg.Dispose()
             $owner.Dispose()
             if ($null -ne $OnActivity) { & $OnActivity }
-            Send-HttpJson $stream 200 @{ supported = $true; paths = $paths }
+            Send-HttpJson $stream 200 @{ supported = $true; paths = $pathsList }
         }
         elseif ($pathname -eq '/api/files/verify-paths' -and $method -eq 'POST') {
             $res = Invoke-VerifyAllPaths -Ctx $Ctx -ChannelId ([string]$bodyObj['channelId'])
@@ -432,11 +444,17 @@ function Invoke-HandleHttpClient {
             Send-HttpJson $stream 200 $res
         }
         elseif ($pathname -eq '/api/paths/replace-preview' -and $method -eq 'POST') {
-            $rows = Get-PathReplacePreview -Ctx $Ctx -Params $bodyObj
-            Send-HttpJson $stream 200 @{ rows = $rows }
+            $preview = Get-PathReplacePreviewDetailed -Ctx $Ctx -Params $bodyObj
+            Send-HttpJson $stream 200 $preview
         }
         elseif ($pathname -eq '/api/paths/replace-apply' -and $method -eq 'POST') {
             $res = Invoke-PathReplaceApply -Ctx $Ctx -Params $bodyObj
+            $res['status'] = Get-CatalogStatus $Ctx
+            $res['catalog'] = $Ctx.State
+            Send-HttpJson $stream 200 $res
+        }
+        elseif ($pathname -eq '/api/paths/convert-portable' -and $method -eq 'POST') {
+            $res = Invoke-ConvertCatalogToPortable -Ctx $Ctx -Params $bodyObj
             $res['status'] = Get-CatalogStatus $Ctx
             $res['catalog'] = $Ctx.State
             Send-HttpJson $stream 200 $res
@@ -490,7 +508,7 @@ function Invoke-HandleHttpClient {
             Sync-CatalogStore -Ctx $Ctx | Out-Null
             Send-HttpJson $stream 200 @{
                 exportedAt       = [DateTime]::UtcNow.ToString('o')
-                catalogState     = $Ctx.State
+                catalogState     = $Ctx.RawState
                 personalPalettes = (Get-PersonalPalettesList $Ctx)
             }
         }

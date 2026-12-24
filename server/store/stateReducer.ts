@@ -484,23 +484,61 @@ export function applyOp(state: CatalogState, op: CatalogOp): CatalogState {
 
     case 'PATHS_BULK_REPLACE': {
       const updates =
-        (payload.updates as Array<{ itemId: string; newPath: string; status?: ItemStatus }> | undefined) ??
-        [];
-      if (updates.length === 0) return state;
-      const nextItems = { ...state.items };
-      for (const u of updates) {
-        const existing = nextItems[u.itemId];
-        if (!existing) continue;
-        nextItems[u.itemId] = {
-          ...existing,
-          filePath: u.newPath,
-          status: u.status ?? existing.status,
-          updatedAt: ts,
-        };
+        (payload.updates as
+          | Array<{
+              itemId: string;
+              newPath?: string;
+              status?: ItemStatus;
+              sidecarPath?: string;
+              sidecarPdfPath?: string;
+            }>
+          | undefined) ?? [];
+      const streamRuleUpdates =
+        (payload.streamRuleUpdates as Array<{ ruleId: string; rootPath: string }> | undefined) ?? [];
+
+      if (updates.length === 0 && streamRuleUpdates.length === 0) return state;
+
+      let nextItems = state.items;
+      if (updates.length > 0) {
+        nextItems = { ...state.items };
+        for (const u of updates) {
+          const existing = nextItems[u.itemId];
+          if (!existing) continue;
+          const nextMeta =
+            u.sidecarPath !== undefined || u.sidecarPdfPath !== undefined
+              ? {
+                  ...existing.metadata,
+                  ...(u.sidecarPath !== undefined ? { sidecarPath: u.sidecarPath } : {}),
+                  ...(u.sidecarPdfPath !== undefined ? { sidecarPdfPath: u.sidecarPdfPath } : {}),
+                }
+              : existing.metadata;
+          nextItems[u.itemId] = {
+            ...existing,
+            filePath: u.newPath !== undefined ? u.newPath : existing.filePath,
+            status: u.status ?? existing.status,
+            metadata: nextMeta,
+            updatedAt: ts,
+          };
+        }
       }
+
+      let nextStreamRules = state.streamRules;
+      if (streamRuleUpdates.length > 0) {
+        nextStreamRules = { ...state.streamRules };
+        for (const ru of streamRuleUpdates) {
+          const existingRule = nextStreamRules[ru.ruleId];
+          if (!existingRule || !ru.rootPath) continue;
+          nextStreamRules[ru.ruleId] = {
+            ...existingRule,
+            rootPath: ru.rootPath,
+          };
+        }
+      }
+
       return {
         ...state,
         items: nextItems,
+        streamRules: nextStreamRules,
       };
     }
 

@@ -256,6 +256,7 @@ export interface AppConfig {
   theme: 'dark' | 'light';
   showTooltips?: boolean;
   recentCatalogs: string[];
+  portableMode?: boolean;
 }
 
 export interface CatalogStatus {
@@ -267,6 +268,11 @@ export interface CatalogStatus {
   opCount: number;
   lastSyncedAt: string;
   error?: string;
+  portableMode?: boolean;
+  portableItems?: number;
+  absoluteItems?: number;
+  portableStreamRules?: number;
+  absoluteStreamRules?: number;
 }
 
 export interface HostCapabilities {
@@ -286,6 +292,41 @@ export interface PathReplacePreviewRow {
   oldPath: string;
   newPath: string;
   targetExistsOnDisk: boolean;
+}
+
+export interface StreamRuleReplacePreviewRow {
+  ruleId: string;
+  channelId: string;
+  name: string;
+  oldPath: string;
+  newPath: string;
+  targetExistsOnDisk: boolean;
+}
+
+export interface ConvertPortableSampleChange {
+  kind: 'item' | 'sidecar' | 'streamRule';
+  name: string;
+  from: string;
+  to: string;
+}
+
+export interface ConvertPortableResult {
+  dryRun: boolean;
+  convertedItems: number;
+  convertedSidecars: number;
+  convertedStreamRules: number;
+  uncConverted: number;
+  alreadyPortable: number;
+  externalAbsolute: number;
+  compacted: boolean;
+  sampleChanges: ConvertPortableSampleChange[];
+}
+
+export interface WritePortableConfigResult {
+  ok: boolean;
+  configPath: string;
+  sharedCatalogPath: string;
+  portableDataDir: string;
 }
 
 export interface DiscoveredFileEntry {

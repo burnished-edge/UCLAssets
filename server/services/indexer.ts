@@ -3,6 +3,8 @@ import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   ContentItem,
+  ConvertPortableResult,
+  ConvertPortableSampleChange,
   DiscoveredFileEntry,
   DiscoverResult,
   FolderTagMode,
@@ -10,11 +12,18 @@ import type {
   PathReplacePreviewRow,
   ScanOptions,
   ScanResult,
+  StreamRuleReplacePreviewRow,
 } from '../../src/types/catalog.js';
 import { applyAutoTagsWithSuppression, loadTaxonomy } from '../parsers/aecTaxonomy.js';
 import { extractMetadataAndThumbnail } from '../parsers/metadataExtractor.js';
 import type { CatalogStore } from '../store/catalogStore.js';
 import { normalizeTags } from '../store/stateReducer.js';
+import {
+  isPortableToken,
+  resolveMappedDriveToUnc,
+  resolvePortablePath,
+  toPortablePath,
+} from '../utils/pathPortability.js';
 
 const AEC_PRIMARY_EXTS = new Set([
   '.rvt', '.rfa', '.rte', '.rft',
@@ -101,7 +110,7 @@ export function discoverIndexableFiles(options: {
   let skippedBackups = 0;
 
   for (const rawPath of options.paths ?? []) {
-    const trimmed = rawPath.trim().replace(/^"+|"+$/g, '');
+    const trimmed = resolveMappedDriveToUnc(rawPath.trim().replace(/^"+|"+$/g, ''));
     if (!trimmed) continue;
     const resolved = path.resolve(trimmed);
 
@@ -428,60 +437,362 @@ export function verifyAllPaths(
   };
 }
 
-export function previewBulkPathReplace(
+function buildReplaceRegex(findStr: string, caseInsensitive = true): RegExp {
+  const flags = caseInsensitive !== false ? 'gi' : 'g';
+  const escaped = findStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(escaped, flags);
+}
+
+export function previewBulkPathReplaceDetailed(
   store: CatalogStore,
   params: { find: string; replace: string; caseInsensitive?: boolean; channelId?: string; onlyBroken?: boolean }
-): PathReplacePreviewRow[] {
+): {
+  rows: PathReplacePreviewRow[];
+  streamRuleMatches: StreamRuleReplacePreviewRow[];
+  sidecarMatchCount: number;
+} {
   store.sync();
   const state = store.getState();
   const findStr = params.find;
-  if (!findStr) return [];
+  if (!findStr) return { rows: [], streamRuleMatches: [], sidecarMatchCount: 0 };
 
-  const flags = params.caseInsensitive !== false ? 'gi' : 'g';
-  const escaped = findStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(escaped, flags);
-
+  const re = buildReplaceRegex(findStr, params.caseInsensitive);
   const rows: PathReplacePreviewRow[] = [];
+  let sidecarMatchCount = 0;
+
   for (const item of Object.values(state.items)) {
     if (item.itemType !== 'file') continue;
     if (params.channelId && item.channelId !== params.channelId) continue;
     if (params.onlyBroken && item.status !== 'broken_path') continue;
-    if (!re.test(item.filePath)) continue;
+
     re.lastIndex = 0;
-    const newPath = item.filePath.replace(re, params.replace);
-    if (newPath === item.filePath) continue;
-    rows.push({
-      itemId: item.id,
-      channelId: item.channelId,
-      displayName: item.displayName,
-      oldPath: item.filePath,
+    if (re.test(item.filePath)) {
+      re.lastIndex = 0;
+      const newPath = item.filePath.replace(re, params.replace);
+      if (newPath !== item.filePath) {
+        rows.push({
+          itemId: item.id,
+          channelId: item.channelId,
+          displayName: item.displayName,
+          oldPath: item.filePath,
+          newPath,
+          targetExistsOnDisk: fs.existsSync(newPath),
+        });
+      }
+    }
+
+    if (item.metadata?.sidecarPath) {
+      re.lastIndex = 0;
+      if (re.test(item.metadata.sidecarPath)) {
+        re.lastIndex = 0;
+        if (item.metadata.sidecarPath.replace(re, params.replace) !== item.metadata.sidecarPath) {
+          sidecarMatchCount += 1;
+        }
+      }
+    }
+    if (item.metadata?.sidecarPdfPath) {
+      re.lastIndex = 0;
+      if (re.test(item.metadata.sidecarPdfPath)) {
+        re.lastIndex = 0;
+        if (item.metadata.sidecarPdfPath.replace(re, params.replace) !== item.metadata.sidecarPdfPath) {
+          sidecarMatchCount += 1;
+        }
+      }
+    }
+  }
+
+  const streamRuleMatches: StreamRuleReplacePreviewRow[] = [];
+  for (const rule of Object.values(state.streamRules)) {
+    if (!rule.rootPath) continue;
+    if (params.channelId && rule.channelId !== params.channelId) continue;
+    if (params.onlyBroken && fs.existsSync(rule.rootPath)) continue;
+    re.lastIndex = 0;
+    if (!re.test(rule.rootPath)) continue;
+    re.lastIndex = 0;
+    const newPath = rule.rootPath.replace(re, params.replace);
+    if (newPath === rule.rootPath) continue;
+    streamRuleMatches.push({
+      ruleId: rule.id,
+      channelId: rule.channelId,
+      name: rule.name,
+      oldPath: rule.rootPath,
       newPath,
       targetExistsOnDisk: fs.existsSync(newPath),
     });
   }
-  return rows;
+
+  return { rows, streamRuleMatches, sidecarMatchCount };
+}
+
+export function previewBulkPathReplace(
+  store: CatalogStore,
+  params: { find: string; replace: string; caseInsensitive?: boolean; channelId?: string; onlyBroken?: boolean }
+): PathReplacePreviewRow[] {
+  return previewBulkPathReplaceDetailed(store, params).rows;
 }
 
 export function applyBulkPathReplace(
   store: CatalogStore,
   params: { find: string; replace: string; caseInsensitive?: boolean; channelId?: string; onlyBroken?: boolean; itemIds?: string[] }
-): { updatedCount: number; validCount: number } {
-  const rows = previewBulkPathReplace(store, params);
+): { updatedCount: number; validCount: number; sidecarsUpdatedCount: number; streamRulesUpdatedCount: number } {
+  const { rows, streamRuleMatches } = previewBulkPathReplaceDetailed(store, params);
   const filterSet = params.itemIds ? new Set(params.itemIds) : null;
   const selected = filterSet ? rows.filter((r) => filterSet.has(r.itemId)) : rows;
+  const state = store.getState();
 
-  if (selected.length === 0) return { updatedCount: 0, validCount: 0 };
+  const findStr = params.find;
+  if (!findStr) {
+    return { updatedCount: 0, validCount: 0, sidecarsUpdatedCount: 0, streamRulesUpdatedCount: 0 };
+  }
+  const re = buildReplaceRegex(findStr, params.caseInsensitive);
 
   let validCount = 0;
-  const updates = selected.map((r) => {
+  let sidecarsUpdatedCount = 0;
+
+  const updatesByItemId = new Map<
+    string,
+    { itemId: string; newPath?: string; status?: ItemStatus; sidecarPath?: string; sidecarPdfPath?: string }
+  >();
+
+  for (const r of selected) {
     if (r.targetExistsOnDisk) validCount += 1;
-    return {
+    updatesByItemId.set(r.itemId, {
       itemId: r.itemId,
       newPath: r.newPath,
       status: (r.targetExistsOnDisk ? 'valid' : 'broken_path') as ItemStatus,
-    };
+    });
+  }
+
+  // Also rewrite matching sidecarPath / sidecarPdfPath on matching items
+  for (const item of Object.values(state.items)) {
+    if (item.itemType !== 'file') continue;
+    if (params.channelId && item.channelId !== params.channelId) continue;
+    if (filterSet && !filterSet.has(item.id)) continue;
+    if (params.onlyBroken && item.status !== 'broken_path' && !updatesByItemId.has(item.id)) continue;
+
+    let nextSidecar: string | undefined;
+    let nextSidecarPdf: string | undefined;
+
+    if (item.metadata?.sidecarPath) {
+      re.lastIndex = 0;
+      if (re.test(item.metadata.sidecarPath)) {
+        re.lastIndex = 0;
+        const replaced = item.metadata.sidecarPath.replace(re, params.replace);
+        if (replaced !== item.metadata.sidecarPath) {
+          nextSidecar = replaced;
+          sidecarsUpdatedCount += 1;
+        }
+      }
+    }
+    if (item.metadata?.sidecarPdfPath) {
+      re.lastIndex = 0;
+      if (re.test(item.metadata.sidecarPdfPath)) {
+        re.lastIndex = 0;
+        const replaced = item.metadata.sidecarPdfPath.replace(re, params.replace);
+        if (replaced !== item.metadata.sidecarPdfPath) {
+          nextSidecarPdf = replaced;
+          sidecarsUpdatedCount += 1;
+        }
+      }
+    }
+
+    if (nextSidecar !== undefined || nextSidecarPdf !== undefined) {
+      const existingUpdate = updatesByItemId.get(item.id) ?? { itemId: item.id };
+      if (nextSidecar !== undefined) existingUpdate.sidecarPath = nextSidecar;
+      if (nextSidecarPdf !== undefined) existingUpdate.sidecarPdfPath = nextSidecarPdf;
+      updatesByItemId.set(item.id, existingUpdate);
+    }
+  }
+
+  const streamRuleUpdates = filterSet
+    ? []
+    : streamRuleMatches.map((m) => ({ ruleId: m.ruleId, rootPath: m.newPath }));
+
+  const updates = Array.from(updatesByItemId.values());
+  if (updates.length === 0 && streamRuleUpdates.length === 0) {
+    return { updatedCount: 0, validCount: 0, sidecarsUpdatedCount: 0, streamRulesUpdatedCount: 0 };
+  }
+
+  store.appendOp('PATHS_BULK_REPLACE', {
+    updates,
+    ...(streamRuleUpdates.length > 0 ? { streamRuleUpdates } : {}),
   });
 
-  store.appendOp('PATHS_BULK_REPLACE', { updates });
-  return { updatedCount: updates.length, validCount };
+  return {
+    updatedCount: selected.length,
+    validCount,
+    sidecarsUpdatedCount,
+    streamRulesUpdatedCount: streamRuleUpdates.length,
+  };
 }
+
+export function convertCatalogToPortable(
+  store: CatalogStore,
+  options?: {
+    dryRun?: boolean;
+    allowSiblingFolders?: boolean;
+    convertMappedToUnc?: boolean;
+    compactAfter?: boolean;
+  }
+): ConvertPortableResult {
+  store.sync();
+  const status = store.getStatus();
+  const catalogPath = status.catalogPath;
+  if (!status.connected || !catalogPath) {
+    throw new Error('No shared catalog is currently connected.');
+  }
+
+  const dryRun = Boolean(options?.dryRun);
+  const allowSibling = Boolean(options?.allowSiblingFolders);
+  const convertUnc = options?.convertMappedToUnc !== false;
+  const compactAfter = options?.compactAfter !== false;
+
+  const rawState = store.getRawState();
+  const itemUpdates: Array<{
+    itemId: string;
+    newPath?: string;
+    status?: ItemStatus;
+    sidecarPath?: string;
+    sidecarPdfPath?: string;
+  }> = [];
+  const streamRuleUpdates: Array<{ ruleId: string; rootPath: string }> = [];
+  const sampleChanges: ConvertPortableSampleChange[] = [];
+
+  let convertedItems = 0;
+  let convertedSidecars = 0;
+  let convertedStreamRules = 0;
+  let uncConverted = 0;
+  let alreadyPortable = 0;
+  let externalAbsolute = 0;
+
+  const convertOne = (rawPath: string): { next: string; becamePortable: boolean; becameUnc: boolean } => {
+    if (!rawPath || isPortableToken(rawPath)) {
+      return { next: rawPath, becamePortable: false, becameUnc: false };
+    }
+    const afterUnc = convertUnc ? resolveMappedDriveToUnc(rawPath) : rawPath;
+    const becameUnc = afterUnc !== rawPath;
+    const afterPortable = toPortablePath(afterUnc, catalogPath, allowSibling);
+    const becamePortable = isPortableToken(afterPortable);
+    return { next: afterPortable, becamePortable, becameUnc };
+  };
+
+  for (const item of Object.values(rawState.items)) {
+    if (item.itemType !== 'file') continue;
+    const update: {
+      itemId: string;
+      newPath?: string;
+      status?: ItemStatus;
+      sidecarPath?: string;
+      sidecarPdfPath?: string;
+    } = { itemId: item.id };
+    let changed = false;
+
+    if (isPortableToken(item.filePath)) {
+      alreadyPortable += 1;
+    } else {
+      const res = convertOne(item.filePath);
+      if (res.becameUnc) uncConverted += 1;
+      if (res.next !== item.filePath) {
+        update.newPath = res.next;
+        const resolvedLive = resolvePortablePath(res.next, catalogPath);
+        if (fs.existsSync(resolvedLive)) {
+          update.status = 'valid';
+        }
+        changed = true;
+        if (res.becamePortable) convertedItems += 1;
+        else externalAbsolute += 1;
+        if (sampleChanges.length < 15) {
+          sampleChanges.push({
+            kind: 'item',
+            name: item.displayName,
+            from: item.filePath,
+            to: res.next,
+          });
+        }
+      } else {
+        externalAbsolute += 1;
+      }
+    }
+
+    if (item.metadata?.sidecarPath && !isPortableToken(item.metadata.sidecarPath)) {
+      const res = convertOne(item.metadata.sidecarPath);
+      if (res.becameUnc) uncConverted += 1;
+      if (res.next !== item.metadata.sidecarPath) {
+        update.sidecarPath = res.next;
+        changed = true;
+        convertedSidecars += 1;
+        if (sampleChanges.length < 15) {
+          sampleChanges.push({
+            kind: 'sidecar',
+            name: `${item.displayName} (sidecar)`,
+            from: item.metadata.sidecarPath,
+            to: res.next,
+          });
+        }
+      }
+    }
+
+    if (item.metadata?.sidecarPdfPath && !isPortableToken(item.metadata.sidecarPdfPath)) {
+      const res = convertOne(item.metadata.sidecarPdfPath);
+      if (res.becameUnc) uncConverted += 1;
+      if (res.next !== item.metadata.sidecarPdfPath) {
+        update.sidecarPdfPath = res.next;
+        changed = true;
+        convertedSidecars += 1;
+        if (sampleChanges.length < 15) {
+          sampleChanges.push({
+            kind: 'sidecar',
+            name: `${item.displayName} (PDF sidecar)`,
+            from: item.metadata.sidecarPdfPath,
+            to: res.next,
+          });
+        }
+      }
+    }
+
+    if (changed) itemUpdates.push(update);
+  }
+
+  for (const rule of Object.values(rawState.streamRules)) {
+    if (!rule.rootPath || isPortableToken(rule.rootPath)) continue;
+    const res = convertOne(rule.rootPath);
+    if (res.becameUnc) uncConverted += 1;
+    if (res.next !== rule.rootPath) {
+      streamRuleUpdates.push({ ruleId: rule.id, rootPath: res.next });
+      convertedStreamRules += 1;
+      if (sampleChanges.length < 15) {
+        sampleChanges.push({
+          kind: 'streamRule',
+          name: rule.name || rule.id,
+          from: rule.rootPath,
+          to: res.next,
+        });
+      }
+    }
+  }
+
+  let compacted = false;
+  if (!dryRun && (itemUpdates.length > 0 || streamRuleUpdates.length > 0)) {
+    store.appendOp('PATHS_BULK_REPLACE', {
+      updates: itemUpdates,
+      ...(streamRuleUpdates.length > 0 ? { streamRuleUpdates } : {}),
+    });
+    if (compactAfter) {
+      const c = store.compact(true);
+      compacted = c.compacted;
+    }
+  }
+
+  return {
+    dryRun,
+    convertedItems,
+    convertedSidecars,
+    convertedStreamRules,
+    uncConverted,
+    alreadyPortable,
+    externalAbsolute,
+    compacted,
+    sampleChanges,
+  };
+}
+

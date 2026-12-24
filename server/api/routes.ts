@@ -22,10 +22,11 @@ import {
 } from '../parsers/aecTaxonomy.js';
 import {
   applyBulkPathReplace,
+  convertCatalogToPortable,
   discoverIndexableFiles,
   indexPathsIntoChannel,
   normalizeComparePath,
-  previewBulkPathReplace,
+  previewBulkPathReplaceDetailed,
   verifyAllPaths,
 } from '../services/indexer.js';
 import type { StreamWatcherManager } from '../services/streamWatcher.js';
@@ -213,6 +214,17 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           status,
           catalog: ctx.store.getState(),
           personalPalettes: ctx.store.getPersonalPalettes(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/config/write-portable-config' && method === 'POST') {
+        const body = await readJsonBody<{ portableDataDir?: string }>(req);
+        const resWrite = ctx.store.writePortableConfig(body);
+        sendJson(res, 200, {
+          ...resWrite,
+          config: ctx.store.getConfig(),
+          status: ctx.store.getStatus(),
         });
         return;
       }
@@ -500,8 +512,8 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           channelId?: string;
           onlyBroken?: boolean;
         }>(req);
-        const rows = previewBulkPathReplace(ctx.store, body);
-        sendJson(res, 200, { rows });
+        const preview = previewBulkPathReplaceDetailed(ctx.store, body);
+        sendJson(res, 200, preview);
         return;
       }
 
@@ -515,8 +527,30 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           itemIds?: string[];
         }>(req);
         const resApply = applyBulkPathReplace(ctx.store, body);
+        if (resApply.streamRulesUpdatedCount > 0) {
+          ctx.streamWatcher.refreshWatchers();
+        }
         sendJson(res, 200, {
           ...resApply,
+          status: ctx.store.getStatus(),
+          catalog: ctx.store.getState(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/paths/convert-portable' && method === 'POST') {
+        const body = await readJsonBody<{
+          dryRun?: boolean;
+          allowSiblingFolders?: boolean;
+          convertMappedToUnc?: boolean;
+          compactAfter?: boolean;
+        }>(req);
+        const resConvert = convertCatalogToPortable(ctx.store, body);
+        if (!resConvert.dryRun && resConvert.convertedStreamRules > 0) {
+          ctx.streamWatcher.refreshWatchers();
+        }
+        sendJson(res, 200, {
+          ...resConvert,
           status: ctx.store.getStatus(),
           catalog: ctx.store.getState(),
         });
