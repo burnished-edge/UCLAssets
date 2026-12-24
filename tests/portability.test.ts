@@ -161,13 +161,18 @@ describe('Path Portability & Network Share Hardening', () => {
     storeA.appendOp('STREAM_RULE_UPSERT', { rule });
     storeA.compact(true);
 
-    // On-disk snapshot must store @lib/ tokens (NOT drive_E!)
-    const snap = JSON.parse(fs.readFileSync(path.join(catE, 'snapshot.json'), 'utf8')) as SnapshotFile;
-    const rawItems = Object.values(snap.state.items);
+    // On-disk v2 manifest & channel shard must store @lib/ tokens (NOT drive_E!)
+    const manifest = JSON.parse(fs.readFileSync(path.join(catE, 'manifest.json'), 'utf8')) as {
+      streamRules: Record<string, StreamRule>;
+    };
+    const chShard = JSON.parse(fs.readFileSync(path.join(catE, 'channels', 'ch-1.json'), 'utf8')) as {
+      items: Record<string, ContentItem>;
+    };
+    const rawItems = Object.values(chShard.items);
     expect(rawItems.length).toBe(1);
     expect(rawItems[0].filePath).toBe('@lib/Casework/Base_Cabinet.rfa');
     expect(rawItems[0].metadata.sidecarPath).toBe('@lib/Casework/Base_Cabinet.jpg');
-    expect(snap.state.streamRules['rule-1'].rootPath).toBe('@lib/Casework');
+    expect(manifest.streamRules['rule-1'].rootPath).toBe('@lib/Casework');
 
     // Hydrated state in memory exposes live drive_E paths
     const liveItemE = Object.values(storeA.getState().items)[0];
@@ -372,6 +377,8 @@ describe('Path Portability & Network Share Hardening', () => {
       appliedOpIds: [],
       state: legacyState,
     };
+    const legacyManifestPath = path.join(catDir, 'manifest.json');
+    if (fs.existsSync(legacyManifestPath)) fs.unlinkSync(legacyManifestPath);
     fs.writeFileSync(path.join(catDir, 'snapshot.json'), JSON.stringify(legacySnap, null, 2), 'utf8');
     store.sync(true);
 
@@ -432,11 +439,17 @@ describe('Path Portability & Network Share Hardening', () => {
     expect(store.getStatus().portableStreamRules).toBe(2);
     expect(store.getStatus().absoluteStreamRules).toBe(0);
 
-    // Verify snapshot.json on disk has portable tokens everywhere
-    const finalSnap = JSON.parse(fs.readFileSync(path.join(catDir, 'snapshot.json'), 'utf8')) as SnapshotFile;
-    expect(finalSnap.state.items['item-1'].filePath).toBe('@lib/Details/Parapet.rvt');
-    expect(finalSnap.state.items['item-1'].metadata.sidecarPath).toBe('@lib/Details/Parapet.jpg');
-    expect(finalSnap.state.items['item-2'].filePath).toBe('@lib/../SiblingLib/Louvers.rfa');
-    expect(finalSnap.state.streamRules['rule-inside'].rootPath).toBe('@lib/Details');
+    // Verify upgraded v2 manifest.json & channel shard on disk have portable tokens everywhere
+    expect(fs.existsSync(path.join(catDir, 'snapshot.json'))).toBe(false);
+    const finalManifest = JSON.parse(fs.readFileSync(path.join(catDir, 'manifest.json'), 'utf8')) as {
+      streamRules: Record<string, StreamRule>;
+    };
+    const finalShard = JSON.parse(fs.readFileSync(path.join(catDir, 'channels', 'ch-1.json'), 'utf8')) as {
+      items: Record<string, ContentItem>;
+    };
+    expect(finalShard.items['item-1'].filePath).toBe('@lib/Details/Parapet.rvt');
+    expect(finalShard.items['item-1'].metadata.sidecarPath).toBe('@lib/Details/Parapet.jpg');
+    expect(finalShard.items['item-2'].filePath).toBe('@lib/../SiblingLib/Louvers.rfa');
+    expect(finalManifest.streamRules['rule-inside'].rootPath).toBe('@lib/Details');
   });
 });

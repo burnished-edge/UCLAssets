@@ -17,18 +17,29 @@ function New-JsonSerializer {
 
 function ConvertTo-MutablePsObject {
     param($Value)
-    if ($null -eq $Value) { return $null }
+    if ($null -eq $Value -or $Value -is [string] -or $Value -is [int] -or $Value -is [bool] -or $Value -is [long] -or $Value -is [double]) {
+        return $Value
+    }
     if ($Value -is [System.Collections.IDictionary]) {
         $ht = @{}
         foreach ($k in $Value.psbase.Keys) {
-            $ht[[string]$k] = ConvertTo-MutablePsObject $Value[$k]
+            $v = $Value[$k]
+            if ($null -eq $v -or $v -is [string] -or $v -is [int] -or $v -is [bool] -or $v -is [long] -or $v -is [double]) {
+                $ht[[string]$k] = $v
+            } else {
+                $ht[[string]$k] = ConvertTo-MutablePsObject $v
+            }
         }
         return $ht
     }
-    if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
+    if ($Value -is [System.Collections.IEnumerable]) {
         $list = New-Object System.Collections.ArrayList
         foreach ($item in $Value) {
-            [void]$list.Add((ConvertTo-MutablePsObject $item))
+            if ($null -eq $item -or $item -is [string] -or $item -is [int] -or $item -is [bool] -or $item -is [long] -or $item -is [double]) {
+                [void]$list.Add($item)
+            } else {
+                [void]$list.Add((ConvertTo-MutablePsObject $item))
+            }
         }
         return ,$list
     }
@@ -125,12 +136,33 @@ function Write-JsonValue {
     if ($Value -is [System.Collections.IDictionary]) {
         [void]$Sb.Append('{')
         $first = $true
+        $nextDepth = $Depth + 1
         foreach ($k in $Value.psbase.Keys) {
             if (-not $first) { [void]$Sb.Append(',') }
             $first = $false
-            Append-JsonString -Sb $Sb -Text ([string]$k)
-            [void]$Sb.Append(':')
-            Write-JsonValue -Sb $Sb -Value $Value[$k] -Depth ($Depth + 1)
+            $ks = [string]$k
+            if ($ks.IndexOfAny($script:JsonSpecialChars) -lt 0 -and -not $script:JsonCtrlRegex.IsMatch($ks)) {
+                [void]$Sb.Append('"').Append($ks).Append('":')
+            } else {
+                Append-JsonString -Sb $Sb -Text $ks
+                [void]$Sb.Append(':')
+            }
+            $v = $Value[$k]
+            if ($null -eq $v -or $v -is [System.DBNull]) {
+                [void]$Sb.Append('null')
+            } elseif ($v -is [string]) {
+                if ($v.IndexOfAny($script:JsonSpecialChars) -lt 0 -and -not $script:JsonCtrlRegex.IsMatch($v)) {
+                    [void]$Sb.Append('"').Append($v).Append('"')
+                } else {
+                    Append-JsonString -Sb $Sb -Text $v
+                }
+            } elseif ($v -is [bool]) {
+                if ($v) { [void]$Sb.Append('true') } else { [void]$Sb.Append('false') }
+            } elseif ($v -is [int] -or $v -is [long]) {
+                [void]$Sb.Append($v.ToString([System.Globalization.CultureInfo]::InvariantCulture))
+            } else {
+                Write-JsonValue $Sb $v $nextDepth
+            }
         }
         [void]$Sb.Append('}')
         return
@@ -138,10 +170,25 @@ function Write-JsonValue {
     if ($Value -is [System.Collections.IEnumerable]) {
         [void]$Sb.Append('[')
         $first = $true
+        $nextDepth = $Depth + 1
         foreach ($item in $Value) {
             if (-not $first) { [void]$Sb.Append(',') }
             $first = $false
-            Write-JsonValue -Sb $Sb -Value $item -Depth ($Depth + 1)
+            if ($null -eq $item -or $item -is [System.DBNull]) {
+                [void]$Sb.Append('null')
+            } elseif ($item -is [string]) {
+                if ($item.IndexOfAny($script:JsonSpecialChars) -lt 0 -and -not $script:JsonCtrlRegex.IsMatch($item)) {
+                    [void]$Sb.Append('"').Append($item).Append('"')
+                } else {
+                    Append-JsonString -Sb $Sb -Text $item
+                }
+            } elseif ($item -is [bool]) {
+                if ($item) { [void]$Sb.Append('true') } else { [void]$Sb.Append('false') }
+            } elseif ($item -is [int] -or $item -is [long]) {
+                [void]$Sb.Append($item.ToString([System.Globalization.CultureInfo]::InvariantCulture))
+            } else {
+                Write-JsonValue $Sb $item $nextDepth
+            }
         }
         [void]$Sb.Append(']')
         return
@@ -149,6 +196,7 @@ function Write-JsonValue {
     if ($Value -is [System.Management.Automation.PSCustomObject]) {
         [void]$Sb.Append('{')
         $first = $true
+        $nextDepth = $Depth + 1
         foreach ($prop in $Value.PSObject.Properties) {
             if ($prop -is [System.Management.Automation.PSParameterizedProperty]) { continue }
             if (-not $prop.IsGettable) { continue }
@@ -158,7 +206,7 @@ function Write-JsonValue {
             [void]$Sb.Append(':')
             $pv = $null
             try { $pv = $prop.Value } catch {}
-            Write-JsonValue -Sb $Sb -Value $pv -Depth ($Depth + 1)
+            Write-JsonValue $Sb $pv $nextDepth
         }
         [void]$Sb.Append('}')
         return
@@ -168,8 +216,8 @@ function Write-JsonValue {
 
 function ConvertTo-SafeJson {
     param($Value)
-    $sb = New-Object System.Text.StringBuilder
-    Write-JsonValue -Sb $sb -Value $Value -Depth 0
+    $sb = New-Object System.Text.StringBuilder(4096)
+    Write-JsonValue $sb $Value 0
     return $sb.ToString()
 }
 
@@ -635,7 +683,10 @@ function Find-SeedConfigInfo {
 }
 
 function New-CatalogStoreContext {
-    param([string]$AppRoot)
+    param(
+        [string]$AppRoot,
+        [bool]$DeferConnect = $false
+    )
 
     $seedInfo = Find-SeedConfigInfo -AppRoot $AppRoot
     $portableMode = $false
@@ -686,32 +737,41 @@ function New-CatalogStoreContext {
     [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine($cfg['localCacheDir'], 'thumbs'))
     Write-AtomicUtf8Text $configFile (ConvertTo-SafeJson $cfg)
 
+    $pendingPath = if ($DeferConnect -and $cfg['sharedCatalogPath']) { [string]$cfg['sharedCatalogPath'] } else { $null }
+
     $ctx = @{
-        AppRoot              = $AppRoot
-        PortableMode         = $portableMode
-        ConfigDir            = $localBase
-        ConfigFile           = $configFile
-        PersonalPalettesFile = $personalFile
-        Config               = $cfg
-        CatalogPath          = $null
-        Connected            = $false
-        ReadOnly             = $false
-        Revision             = 0
-        OpCount              = 0
-        LastSyncedAt         = [DateTime]::UtcNow.ToString('o')
-        LastError            = $null
-        RawState             = (New-EmptyCatalogState)
-        State                = (New-EmptyCatalogState)
-        SnapshotState        = (New-EmptyCatalogState)
-        SnapshotAppliedOpIds = @{}
-        AppliedOpIds         = @{}
-        ProcessedFiles       = @{}
-        LastFilenameApplied  = ''
-        LastSnapshotSig      = ''
-        DragTrayItemIds      = (New-Object System.Collections.ArrayList)
+        AppRoot                  = $AppRoot
+        PortableMode             = $portableMode
+        ConfigDir                = $localBase
+        ConfigFile               = $configFile
+        PersonalPalettesFile     = $personalFile
+        Config                   = $cfg
+        CatalogPath              = $null
+        PendingConnectPath       = $pendingPath
+        Connected                = $false
+        ReadOnly                 = $false
+        Revision                 = 0
+        OpCount                  = 0
+        LastSyncedAt             = [DateTime]::UtcNow.ToString('o')
+        LastError                = $null
+        StorageFormat            = 'v1_snapshot'
+        RawState                 = (New-EmptyCatalogState)
+        State                    = (New-EmptyCatalogState)
+        AppliedOpIds             = @{}
+        ProcessedFiles           = @{}
+        LastFilenameApplied      = ''
+        LastSnapshotSig          = ''
+        LoadedChannels           = @{}
+        LoadedSearchTextChannels = @{}
+        SearchTexts              = @{}
+        ChannelStats             = @{}
+        PortabilityStatsCache    = @{ portableItems = 0; absoluteItems = 0; portableStreamRules = 0; absoluteStreamRules = 0 }
+        PendingOps               = (New-Object System.Collections.ArrayList)
+        ChannelReplayedOpIds     = @{}
+        DragTrayItemIds          = (New-Object System.Collections.ArrayList)
     }
 
-    if ($cfg['sharedCatalogPath']) {
+    if (-not $DeferConnect -and $cfg['sharedCatalogPath']) {
         try {
             Connect-CatalogStore -Ctx $ctx -TargetPath $cfg['sharedCatalogPath'] -CreateIfMissing $false | Out-Null
         } catch {
@@ -721,6 +781,27 @@ function New-CatalogStoreContext {
     }
 
     return $ctx
+}
+
+function Ensure-CatalogConnected {
+    param($Ctx)
+    if ($Ctx.Connected) { return $true }
+    if ($Ctx['PendingConnectPath']) {
+        $target = [string]$Ctx['PendingConnectPath']
+        $Ctx['PendingConnectPath'] = $null
+        try {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            Connect-CatalogStore -Ctx $Ctx -TargetPath $target -CreateIfMissing $false | Out-Null
+            $sw.Stop()
+            if (Get-Command Write-StartupLog -ErrorAction SilentlyContinue) {
+                Write-StartupLog "[PERF] Deferred catalog connect finished in $($sw.ElapsedMilliseconds)ms (format=$($Ctx.StorageFormat), channels=$($Ctx.State['channels'].Count))"
+            }
+        } catch {
+            $Ctx.LastError = $_.Exception.Message
+            $Ctx.Connected = $false
+        }
+    }
+    return [bool]$Ctx.Connected
 }
 
 function Write-PortableConfigFile {
@@ -795,6 +876,392 @@ function Test-CatalogPathInfo {
     }
 }
 
+function Get-SafeShardFileName {
+    param([string]$ChannelId)
+    $clean = [regex]::Replace([string]$ChannelId, '[^a-zA-Z0-9._-]', '_')
+    if ([string]::IsNullOrWhiteSpace($clean)) { return 'default' }
+    return $clean
+}
+
+function Get-CatalogShardCacheDir {
+    param($Ctx)
+    if (-not $Ctx.CatalogPath) { return $null }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes(([string]$Ctx.CatalogPath).ToLowerInvariant())
+        $h = ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant().Substring(0, 16)
+    } finally {
+        $sha.Dispose()
+    }
+    return [System.IO.Path]::Combine([string]$Ctx.Config['localCacheDir'], 'catalog-cache', $h)
+}
+
+function Read-CachedShardJson {
+    param(
+        $Ctx,
+        [string]$RemotePath,
+        [string]$CacheKey
+    )
+    if (-not [System.IO.File]::Exists($RemotePath)) { return $null }
+    $fi = New-Object System.IO.FileInfo($RemotePath)
+    $sig = "$($fi.LastWriteTimeUtc.Ticks):$($fi.Length)"
+
+    $cacheDir = Get-CatalogShardCacheDir $Ctx
+    $cacheJson = $null
+    $cacheSig = $null
+    if ($cacheDir -and $CacheKey) {
+        $cacheJson = [System.IO.Path]::Combine($cacheDir, "$CacheKey.json")
+        $cacheSig = [System.IO.Path]::Combine($cacheDir, "$CacheKey.sig")
+        if ([System.IO.File]::Exists($cacheSig) -and [System.IO.File]::Exists($cacheJson)) {
+            try {
+                if ((Read-Utf8Text $cacheSig).Trim() -eq $sig) {
+                    return (ConvertFrom-SafeJson (Read-Utf8Text $cacheJson))
+                }
+            } catch {}
+        }
+    }
+
+    $rawText = Read-Utf8Text $RemotePath
+    if ($cacheDir -and $cacheJson -and $cacheSig) {
+        try {
+            [void][System.IO.Directory]::CreateDirectory($cacheDir)
+            Write-AtomicUtf8Text $cacheJson $rawText
+            Write-AtomicUtf8Text $cacheSig $sig
+        } catch {}
+    }
+    return (ConvertFrom-SafeJson $rawText)
+}
+
+function Write-LocalShardCache {
+    param(
+        $Ctx,
+        [string]$RemotePath,
+        [string]$CacheKey,
+        [string]$JsonText
+    )
+    try {
+        $cacheDir = Get-CatalogShardCacheDir $Ctx
+        if (-not $cacheDir -or -not $CacheKey -or -not [System.IO.File]::Exists($RemotePath)) { return }
+        $fi = New-Object System.IO.FileInfo($RemotePath)
+        $sig = "$($fi.LastWriteTimeUtc.Ticks):$($fi.Length)"
+        [void][System.IO.Directory]::CreateDirectory($cacheDir)
+        Write-AtomicUtf8Text ([System.IO.Path]::Combine($cacheDir, "$CacheKey.json")) $JsonText
+        Write-AtomicUtf8Text ([System.IO.Path]::Combine($cacheDir, "$CacheKey.sig")) $sig
+    } catch {}
+}
+
+function Extract-ItemSearchTextIntoCtx {
+    param($Ctx, $Item)
+    if (-not ($Item -is [System.Collections.IDictionary])) { return }
+    $iid = [string]$Item['id']
+    $meta = $Item['metadata']
+    if (-not $iid -or -not ($meta -is [System.Collections.IDictionary])) { return }
+    if ($meta.ContainsKey('extractedText') -and -not [string]::IsNullOrEmpty([string]$meta['extractedText'])) {
+        $Ctx.SearchTexts[$iid] = @{
+            text      = [string]$meta['extractedText']
+            source    = $(if ($meta['extractedTextSource']) { [string]$meta['extractedTextSource'] } else { '' })
+            signature = $(if ($meta['extractedTextSignature']) { [string]$meta['extractedTextSignature'] } else { '' })
+        }
+        $meta['hasExtractedText'] = $true
+        $meta.Remove('extractedText')
+    } elseif ($Ctx.SearchTexts.ContainsKey($iid)) {
+        $meta['hasExtractedText'] = $true
+    }
+}
+
+function Update-ChannelStatsForChannel {
+    param($Ctx, [string]$ChannelId)
+    if (-not $ChannelId) { return }
+    $count = 0
+    $broken = 0
+    $flagged = 0
+    $tagKeySet = @{}
+    foreach ($it in $Ctx.State['items'].psbase.Values) {
+        if ([string]$it['channelId'] -ne $ChannelId) { continue }
+        $count++
+        if ([string]$it['status'] -eq 'broken_path') { $broken++ }
+        if ([bool]$it['isFlagged']) { $flagged++ }
+        if ($it['tags'] -is [System.Collections.IDictionary]) {
+            foreach ($tk in $it['tags'].psbase.Keys) { $tagKeySet[[string]$tk] = $true }
+        }
+    }
+    $tkList = New-Object System.Collections.ArrayList
+    foreach ($tk in $tagKeySet.psbase.Keys) { [void]$tkList.Add($tk) }
+    $Ctx.ChannelStats[$ChannelId] = @{
+        itemCount    = $count
+        tagKeys      = $tkList
+        brokenCount  = $broken
+        flaggedCount = $flagged
+    }
+}
+
+function Update-AllLoadedChannelStats {
+    param($Ctx)
+    foreach ($cid in @($Ctx.State['channels'].psbase.Keys)) {
+        if ($Ctx.LoadedChannels.ContainsKey($cid)) {
+            Update-ChannelStatsForChannel -Ctx $Ctx -ChannelId $cid
+        } elseif (-not $Ctx.ChannelStats.ContainsKey($cid)) {
+            $Ctx.ChannelStats[$cid] = @{
+                itemCount    = 0
+                tagKeys      = (New-Object System.Collections.ArrayList)
+                brokenCount  = 0
+                flaggedCount = 0
+            }
+        }
+    }
+}
+
+function Test-AreAllChannelsLoaded {
+    param($Ctx)
+    if ($Ctx.StorageFormat -ne 'v2_sharded') { return $true }
+    foreach ($cid in $Ctx.RawState['channels'].psbase.Keys) {
+        if (-not $Ctx.LoadedChannels.ContainsKey([string]$cid)) { return $false }
+    }
+    return $true
+}
+
+function Get-FilteredOpForChannel {
+    param($Op, [string]$ChannelId)
+    $type = [string]$Op['type']
+    $payload = $Op['payload']
+    if (-not ($payload -is [System.Collections.IDictionary])) { return $null }
+
+    if ($type -eq 'ITEMS_UPSERT') {
+        $matching = New-Object System.Collections.ArrayList
+        foreach ($it in (Ensure-ArrayList $payload['items'])) {
+            if (($it -is [System.Collections.IDictionary]) -and [string]$it['channelId'] -eq $ChannelId) {
+                [void]$matching.Add($it)
+            }
+        }
+        if ($matching.Count -eq 0) { return $null }
+        $copyOp = Copy-ShallowDict $Op
+        $copyPayload = Copy-ShallowDict $payload
+        $copyPayload['items'] = $matching
+        $copyOp['payload'] = $copyPayload
+        return $copyOp
+    }
+    if ($type -in @('ITEMS_DELETE', 'ITEM_PATCH', 'TAGS_BULK_APPLY', 'STATUS_BULK_UPDATE', 'PATHS_BULK_REPLACE', 'COMMENT_ADD', 'COMMENT_DELETE')) {
+        return $Op
+    }
+    return $null
+}
+
+function Invoke-ApplyOpToLoadedStates {
+    param(
+        $Ctx,
+        $Op,
+        [bool]$IncrementalHydrate = $true,
+        [string]$OnlyForChannelId = ''
+    )
+    $type = [string]$Op['type']
+    $payload = $Op['payload']
+
+    # Capture extractedText from op into SearchTexts and strip from hot metadata
+    if ($type -eq 'ITEMS_UPSERT' -and ($payload -is [System.Collections.IDictionary])) {
+        foreach ($it in (Ensure-ArrayList $payload['items'])) {
+            Extract-ItemSearchTextIntoCtx -Ctx $Ctx -Item $it
+        }
+    } elseif ($type -eq 'ITEM_PATCH' -and ($payload -is [System.Collections.IDictionary])) {
+        $iid = [string]$payload['itemId']
+        $patch = $payload['patch']
+        if ($iid -and ($patch -is [System.Collections.IDictionary]) -and ($patch['metadata'] -is [System.Collections.IDictionary])) {
+            $pm = $patch['metadata']
+            if ($pm.ContainsKey('extractedText') -and -not [string]::IsNullOrEmpty([string]$pm['extractedText'])) {
+                $Ctx.SearchTexts[$iid] = @{
+                    text      = [string]$pm['extractedText']
+                    source    = $(if ($pm['extractedTextSource']) { [string]$pm['extractedTextSource'] } else { '' })
+                    signature = $(if ($pm['extractedTextSignature']) { [string]$pm['extractedTextSignature'] } else { '' })
+                }
+                $pm['hasExtractedText'] = $true
+                $pm.Remove('extractedText')
+            }
+        }
+    }
+
+    if ($OnlyForChannelId) {
+        $scopedOp = Get-FilteredOpForChannel -Op $Op -ChannelId $OnlyForChannelId
+        if ($null -eq $scopedOp) { return }
+        Invoke-ApplyCatalogOp -State $Ctx.RawState -Op $scopedOp
+        if ($IncrementalHydrate) {
+            $hOp = ConvertTo-HydratedOp -Op $scopedOp -CatalogPath ([string]$Ctx.CatalogPath)
+            Invoke-ApplyCatalogOp -State $Ctx.State -Op $hOp
+        }
+        return
+    }
+
+    # For sharded catalogs, keep unloaded channels unloaded during sync while updating stats & metadata
+    if ($Ctx.StorageFormat -eq 'v2_sharded' -and $type -eq 'ITEMS_UPSERT' -and ($payload -is [System.Collections.IDictionary])) {
+        $loadedItems = New-Object System.Collections.ArrayList
+        $touchedUnloaded = @{}
+        foreach ($it in (Ensure-ArrayList $payload['items'])) {
+            if (-not ($it -is [System.Collections.IDictionary])) { continue }
+            $cid = [string]$it['channelId']
+            if ($Ctx.LoadedChannels.ContainsKey($cid)) {
+                [void]$loadedItems.Add($it)
+            } else {
+                if (-not $touchedUnloaded.ContainsKey($cid)) { $touchedUnloaded[$cid] = 0 }
+                $touchedUnloaded[$cid] = [int]$touchedUnloaded[$cid] + 1
+            }
+        }
+        foreach ($ucid in $touchedUnloaded.psbase.Keys) {
+            if ($Ctx.ChannelStats.ContainsKey($ucid)) {
+                $Ctx.ChannelStats[$ucid]['itemCount'] = [int]$Ctx.ChannelStats[$ucid]['itemCount'] + [int]$touchedUnloaded[$ucid]
+            } else {
+                $Ctx.ChannelStats[$ucid] = @{ itemCount = [int]$touchedUnloaded[$ucid]; tagKeys = (New-Object System.Collections.ArrayList); brokenCount = 0; flaggedCount = 0 }
+            }
+        }
+        if ($loadedItems.Count -eq 0) { return }
+        $filteredOp = Copy-ShallowDict $Op
+        $filteredPayload = Copy-ShallowDict $payload
+        $filteredPayload['items'] = $loadedItems
+        $filteredOp['payload'] = $filteredPayload
+        Invoke-ApplyCatalogOp -State $Ctx.RawState -Op $filteredOp
+        if ($IncrementalHydrate) {
+            $hOp = ConvertTo-HydratedOp -Op $filteredOp -CatalogPath ([string]$Ctx.CatalogPath)
+            Invoke-ApplyCatalogOp -State $Ctx.State -Op $hOp
+        }
+        return
+    }
+
+    if ($type -eq 'CHANNEL_UPSERT' -and ($payload -is [System.Collections.IDictionary]) -and ($payload['channel'] -is [System.Collections.IDictionary])) {
+        $newCid = [string]$payload['channel']['id']
+        if ($newCid -and -not $Ctx.RawState['channels'].ContainsKey($newCid)) {
+            $Ctx.LoadedChannels[$newCid] = $true
+            $Ctx.LoadedSearchTextChannels[$newCid] = $true
+        }
+    } elseif ($type -eq 'CHANNEL_DELETE' -and ($payload -is [System.Collections.IDictionary])) {
+        $delCid = [string]$payload['channelId']
+        if ($delCid) {
+            $Ctx.LoadedChannels.Remove($delCid)
+            $Ctx.LoadedSearchTextChannels.Remove($delCid)
+            $Ctx.ChannelStats.Remove($delCid)
+            $Ctx.ChannelReplayedOpIds.Remove($delCid)
+        }
+    }
+
+    Invoke-ApplyCatalogOp -State $Ctx.RawState -Op $Op
+    if ($IncrementalHydrate) {
+        $hOp = ConvertTo-HydratedOp -Op $Op -CatalogPath ([string]$Ctx.CatalogPath)
+        Invoke-ApplyCatalogOp -State $Ctx.State -Op $hOp
+    }
+}
+
+function Ensure-ChannelLoaded {
+    param(
+        $Ctx,
+        [string]$ChannelId
+    )
+    if ([string]::IsNullOrWhiteSpace($ChannelId)) { return }
+    if ($Ctx.StorageFormat -ne 'v2_sharded') { return }
+    if ($Ctx.LoadedChannels.ContainsKey($ChannelId)) { return }
+
+    $safeName = Get-SafeShardFileName $ChannelId
+    $shardPath = [System.IO.Path]::Combine([string]$Ctx.CatalogPath, 'channels', "$safeName.json")
+    if ([System.IO.File]::Exists($shardPath)) {
+        try {
+            $shard = Read-CachedShardJson -Ctx $Ctx -RemotePath $shardPath -CacheKey "ch_$safeName"
+            if ($shard -is [System.Collections.IDictionary]) {
+                $catPath = [string]$Ctx.CatalogPath
+                if ($shard['items'] -is [System.Collections.IDictionary]) {
+                    foreach ($ik in $shard['items'].psbase.Keys) {
+                        $rawIt = $shard['items'][$ik]
+                        if (-not ($rawIt -is [System.Collections.IDictionary])) { continue }
+                        Extract-ItemSearchTextIntoCtx -Ctx $Ctx -Item $rawIt
+                        $Ctx.RawState['items'][$ik] = $rawIt
+                        $Ctx.State['items'][$ik] = ConvertTo-HydratedItem -RawItem $rawIt -CatalogPath $catPath
+                    }
+                }
+                if ($shard['comments'] -is [System.Collections.IDictionary]) {
+                    foreach ($ck in $shard['comments'].psbase.Keys) {
+                        $cList = Ensure-ArrayList $shard['comments'][$ck]
+                        $Ctx.RawState['comments'][$ck] = $cList
+                        $Ctx.State['comments'][$ck] = $cList
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    $Ctx.LoadedChannels[$ChannelId] = $true
+    $replayed = @{}
+    foreach ($pOp in $Ctx.PendingOps) {
+        $oid = [string]$pOp['opId']
+        if ($oid -and $replayed.ContainsKey($oid)) { continue }
+        Invoke-ApplyOpToLoadedStates -Ctx $Ctx -Op $pOp -IncrementalHydrate $true -OnlyForChannelId $ChannelId
+        if ($oid) { $replayed[$oid] = $true }
+    }
+    $Ctx.ChannelReplayedOpIds[$ChannelId] = $replayed
+    Update-ChannelStatsForChannel -Ctx $Ctx -ChannelId $ChannelId
+}
+
+function Ensure-SearchTextLoaded {
+    param(
+        $Ctx,
+        [string]$ChannelId
+    )
+    if ([string]::IsNullOrWhiteSpace($ChannelId)) { return }
+    if ($Ctx.StorageFormat -ne 'v2_sharded') { return }
+    if ($Ctx.LoadedSearchTextChannels.ContainsKey($ChannelId)) { return }
+
+    $safeName = Get-SafeShardFileName $ChannelId
+    $stPath = [System.IO.Path]::Combine([string]$Ctx.CatalogPath, 'search-text', "$safeName.json")
+    if ([System.IO.File]::Exists($stPath)) {
+        try {
+            $parsed = Read-CachedShardJson -Ctx $Ctx -RemotePath $stPath -CacheKey "st_$safeName"
+            if (($parsed -is [System.Collections.IDictionary]) -and ($parsed['texts'] -is [System.Collections.IDictionary])) {
+                foreach ($iid in $parsed['texts'].psbase.Keys) {
+                    if (-not $Ctx.SearchTexts.ContainsKey($iid)) {
+                        $entry = $parsed['texts'][$iid]
+                        if ($entry -is [System.Collections.IDictionary]) {
+                            $Ctx.SearchTexts[$iid] = @{
+                                text      = [string]$entry['text']
+                                source    = $(if ($entry['source']) { [string]$entry['source'] } else { '' })
+                                signature = $(if ($entry['signature']) { [string]$entry['signature'] } else { '' })
+                            }
+                        } elseif ($entry -is [string]) {
+                            $Ctx.SearchTexts[$iid] = @{ text = $entry; source = ''; signature = '' }
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+    $Ctx.LoadedSearchTextChannels[$ChannelId] = $true
+}
+
+function Ensure-AllChannelsLoaded {
+    param(
+        $Ctx,
+        [bool]$IncludeSearchText = $false
+    )
+    foreach ($cid in @($Ctx.RawState['channels'].psbase.Keys)) {
+        Ensure-ChannelLoaded -Ctx $Ctx -ChannelId ([string]$cid)
+        if ($IncludeSearchText) {
+            Ensure-SearchTextLoaded -Ctx $Ctx -ChannelId ([string]$cid)
+        }
+    }
+}
+
+function Get-ItemExtractedText {
+    param($Ctx, [string]$ItemId)
+    if ([string]::IsNullOrWhiteSpace($ItemId)) { return $null }
+    if (-not $Ctx.State['items'].ContainsKey($ItemId)) {
+        Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
+    }
+    if (-not $Ctx.State['items'].ContainsKey($ItemId)) { return $null }
+    $it = $Ctx.State['items'][$ItemId]
+    $cid = [string]$it['channelId']
+    if ($cid) { Ensure-SearchTextLoaded -Ctx $Ctx -ChannelId $cid }
+    $entry = if ($Ctx.SearchTexts.ContainsKey($ItemId)) { $Ctx.SearchTexts[$ItemId] } else { $null }
+    $meta = if ($it['metadata'] -is [System.Collections.IDictionary]) { $it['metadata'] } else { @{} }
+    return @{
+        itemId                 = $ItemId
+        extractedText          = $(if ($null -ne $entry) { [string]$entry['text'] } else { '' })
+        extractedTextSource    = $(if ($null -ne $entry -and $entry['source']) { [string]$entry['source'] } else { [string]$meta['extractedTextSource'] })
+        extractedTextSignature = $(if ($null -ne $entry -and $entry['signature']) { [string]$entry['signature'] } else { [string]$meta['extractedTextSignature'] })
+    }
+}
+
 function Connect-CatalogStore {
     param(
         $Ctx,
@@ -809,6 +1276,8 @@ function Connect-CatalogStore {
     $opsDir = [System.IO.Path]::Combine($resolved, 'ops')
     $thumbsDir = [System.IO.Path]::Combine($resolved, 'thumbs')
     $locksDir = [System.IO.Path]::Combine($resolved, 'locks')
+    $channelsDir = [System.IO.Path]::Combine($resolved, 'channels')
+    $searchTextDir = [System.IO.Path]::Combine($resolved, 'search-text')
 
     if (-not [System.IO.Directory]::Exists($resolved)) {
         if (-not $CreateIfMissing) { throw "Catalog folder does not exist: $resolved" }
@@ -821,23 +1290,35 @@ function Connect-CatalogStore {
         [void][System.IO.Directory]::CreateDirectory($opsDir)
         [void][System.IO.Directory]::CreateDirectory($thumbsDir)
         [void][System.IO.Directory]::CreateDirectory($locksDir)
+        [void][System.IO.Directory]::CreateDirectory($channelsDir)
+        [void][System.IO.Directory]::CreateDirectory($searchTextDir)
         $catId = [Guid]::NewGuid().ToString()
         $meta = @{
-            schemaVersion = 1
+            schemaVersion = 2
             catalogId     = $catId
             catalogName   = $CatalogName
             createdAt     = [DateTime]::UtcNow.ToString('o')
         }
         Write-AtomicUtf8Text $metaFile (ConvertTo-SafeJson $meta)
-        $snapFile = [System.IO.Path]::Combine($resolved, 'snapshot.json')
-        if (-not [System.IO.File]::Exists($snapFile)) {
-            $snap = @{
-                schemaVersion = 1
-                compactedAt   = [DateTime]::UtcNow.ToString('o')
-                appliedOpIds  = (New-Object System.Collections.ArrayList)
-                state         = (New-EmptyCatalogState -CatalogId $catId -CatalogName $CatalogName)
+        $manifestFile = [System.IO.Path]::Combine($resolved, 'manifest.json')
+        if (-not [System.IO.File]::Exists($manifestFile)) {
+            $empty = New-EmptyCatalogState -CatalogId $catId -CatalogName $CatalogName
+            $manifest = @{
+                schemaVersion     = 2
+                compactedAt       = [DateTime]::UtcNow.ToString('o')
+                appliedOpIds      = (New-Object System.Collections.ArrayList)
+                catalogId         = $catId
+                catalogName       = $CatalogName
+                channels          = $empty['channels']
+                channelGroups     = $empty['channelGroups']
+                palettes          = $empty['palettes']
+                relatedCategories = $empty['relatedCategories']
+                relatedLinks      = $empty['relatedLinks']
+                streamRules       = $empty['streamRules']
+                channelStats      = @{}
+                portabilityStats  = @{ portableItems = 0; absoluteItems = 0; portableStreamRules = 0; absoluteStreamRules = 0 }
             }
-            Write-AtomicUtf8Text $snapFile (ConvertTo-SafeJson $snap)
+            Write-AtomicUtf8Text $manifestFile (ConvertTo-SafeJson $manifest)
         }
     } else {
         try {
@@ -847,6 +1328,7 @@ function Connect-CatalogStore {
     }
 
     $Ctx.CatalogPath = $resolved
+    $Ctx['PendingConnectPath'] = $null
     $Ctx.Connected = $true
     $Ctx.ReadOnly = -not (Test-DirectoryWritable $opsDir)
     $Ctx.LastError = $null
@@ -854,6 +1336,12 @@ function Connect-CatalogStore {
     $Ctx.ProcessedFiles = @{}
     $Ctx.AppliedOpIds = @{}
     $Ctx.LastFilenameApplied = ''
+    $Ctx.LoadedChannels = @{}
+    $Ctx.LoadedSearchTextChannels = @{}
+    $Ctx.SearchTexts = @{}
+    $Ctx.ChannelStats = @{}
+    $Ctx.PendingOps = New-Object System.Collections.ArrayList
+    $Ctx.ChannelReplayedOpIds = @{}
 
     $recents = New-Object System.Collections.ArrayList
     [void]$recents.Add($resolved)
@@ -870,10 +1358,16 @@ function Connect-CatalogStore {
 
 function Get-CatalogStatus {
     param($Ctx)
-    $pStats = Get-PortabilityStats -RawState $Ctx.RawState
+    $pStats = if (Test-AreAllChannelsLoaded $Ctx) {
+        Get-PortabilityStats -RawState $Ctx.RawState
+    } else {
+        $Ctx.PortabilityStatsCache
+    }
+    $isConnecting = (-not [bool]$Ctx.Connected) -and (-not [string]::IsNullOrWhiteSpace([string]$Ctx['PendingConnectPath']))
     return @{
         connected           = [bool]$Ctx.Connected
-        catalogPath         = $Ctx.CatalogPath
+        connecting          = [bool]$isConnecting
+        catalogPath         = $(if ($Ctx.CatalogPath) { $Ctx.CatalogPath } elseif ($Ctx['PendingConnectPath']) { [string]$Ctx['PendingConnectPath'] } else { $null })
         catalogName         = [string]$Ctx.State['catalogName']
         readOnly            = [bool]$Ctx.ReadOnly
         revision            = [int]$Ctx.Revision
@@ -885,6 +1379,38 @@ function Get-CatalogStatus {
         absoluteItems       = [int]$pStats['absoluteItems']
         portableStreamRules = [int]$pStats['portableStreamRules']
         absoluteStreamRules = [int]$pStats['absoluteStreamRules']
+        storageFormat       = [string]$Ctx.StorageFormat
+    }
+}
+
+function Get-CatalogManifest {
+    param($Ctx)
+    $totalItems = 0
+    $totalBroken = 0
+    $statsOut = @{}
+    foreach ($cid in $Ctx.State['channels'].psbase.Keys) {
+        $st = if ($Ctx.ChannelStats.ContainsKey($cid)) {
+            $Ctx.ChannelStats[$cid]
+        } else {
+            @{ itemCount = 0; tagKeys = (New-Object System.Collections.ArrayList); brokenCount = 0; flaggedCount = 0 }
+        }
+        $statsOut[$cid] = $st
+        $totalItems += [int]$st['itemCount']
+        $totalBroken += [int]$st['brokenCount']
+    }
+    return @{
+        schemaVersion     = 2
+        catalogId         = [string]$Ctx.State['catalogId']
+        catalogName       = [string]$Ctx.State['catalogName']
+        channels          = $Ctx.State['channels']
+        channelGroups     = $Ctx.State['channelGroups']
+        palettes          = $Ctx.State['palettes']
+        relatedCategories = $Ctx.State['relatedCategories']
+        relatedLinks      = $Ctx.State['relatedLinks']
+        streamRules       = $Ctx.State['streamRules']
+        channelStats      = $statsOut
+        totalItemCount    = $totalItems
+        brokenItemCount   = $totalBroken
     }
 }
 
@@ -913,11 +1439,16 @@ function Apply-OpFileIfUnseen {
     }
     $opId = [string]$op['opId']
     if (-not $opId -or $Ctx.AppliedOpIds.ContainsKey($opId)) { return $false }
-    Invoke-ApplyCatalogOp -State $Ctx.RawState -Op $op
-    if ($IncrementalHydrate) {
-        $hydratedOp = ConvertTo-HydratedOp -Op $op -CatalogPath ([string]$Ctx.CatalogPath)
-        Invoke-ApplyCatalogOp -State $Ctx.State -Op $hydratedOp
+
+    if ($Ctx.StorageFormat -eq 'v2_sharded') {
+        [void]$Ctx.PendingOps.Add($op)
+        foreach ($lcid in $Ctx.LoadedChannels.psbase.Keys) {
+            if (-not $Ctx.ChannelReplayedOpIds.ContainsKey($lcid)) { $Ctx.ChannelReplayedOpIds[$lcid] = @{} }
+            $Ctx.ChannelReplayedOpIds[$lcid][$opId] = $true
+        }
     }
+
+    Invoke-ApplyOpToLoadedStates -Ctx $Ctx -Op $op -IncrementalHydrate $IncrementalHydrate
     $Ctx.AppliedOpIds[$opId] = $true
     return $true
 }
@@ -927,48 +1458,115 @@ function Sync-CatalogStore {
     if (-not $Ctx.Connected -or -not $Ctx.CatalogPath) { return $false }
 
     $metaFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'catalog.meta.json')
+    $manifestFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'manifest.json')
     $snapFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'snapshot.json')
     $opsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'ops')
     $changed = $ForceReset
     $didFullReset = $false
 
+    $useV2 = [System.IO.File]::Exists($manifestFile)
     $sig = 'none'
-    if ([System.IO.File]::Exists($snapFile)) {
+    if ($useV2) {
+        $fi = New-Object System.IO.FileInfo($manifestFile)
+        $sig = "v2:$($fi.LastWriteTimeUtc.Ticks):$($fi.Length)"
+    } elseif ([System.IO.File]::Exists($snapFile)) {
         $fi = New-Object System.IO.FileInfo($snapFile)
-        $sig = "$($fi.LastWriteTimeUtc.Ticks):$($fi.Length)"
+        $sig = "v1:$($fi.LastWriteTimeUtc.Ticks):$($fi.Length)"
     }
 
     if ($ForceReset -or ($sig -ne $Ctx.LastSnapshotSig)) {
-        if ([System.IO.File]::Exists($snapFile)) {
-            try {
-                $parsed = ConvertFrom-SafeJson (Read-Utf8Text $snapFile)
-                if ($parsed['state']) {
-                    $Ctx.SnapshotState = $parsed['state']
-                    $Ctx.SnapshotAppliedOpIds = @{}
-                    foreach ($oid in (Ensure-ArrayList $parsed['appliedOpIds'])) {
-                        $Ctx.SnapshotAppliedOpIds[[string]$oid] = $true
-                    }
-                }
-            } catch {}
-        } else {
-            $mName = 'UCLAssets Shared Catalog'
-            $mId = 'default'
-            if ([System.IO.File]::Exists($metaFile)) {
-                try {
-                    $m = ConvertFrom-SafeJson (Read-Utf8Text $metaFile)
-                    if ($m['catalogName']) { $mName = [string]$m['catalogName'] }
-                    if ($m['catalogId']) { $mId = [string]$m['catalogId'] }
-                } catch {}
-            }
-            $Ctx.SnapshotState = New-EmptyCatalogState -CatalogId $mId -CatalogName $mName
-            $Ctx.SnapshotAppliedOpIds = @{}
-        }
-
-        $Ctx.RawState = Copy-DeepCatalogValue $Ctx.SnapshotState
+        $Ctx.LoadedChannels = @{}
+        $Ctx.LoadedSearchTextChannels = @{}
+        $Ctx.SearchTexts = @{}
+        $Ctx.ChannelStats = @{}
+        $Ctx.PendingOps = New-Object System.Collections.ArrayList
+        $Ctx.ChannelReplayedOpIds = @{}
         $Ctx.AppliedOpIds = @{}
-        foreach ($k in $Ctx.SnapshotAppliedOpIds.psbase.Keys) { $Ctx.AppliedOpIds[$k] = $true }
         $Ctx.ProcessedFiles = @{}
         $Ctx.LastFilenameApplied = ''
+
+        if ($useV2) {
+            $Ctx.StorageFormat = 'v2_sharded'
+            $mParsed = $null
+            try { $mParsed = Read-CachedShardJson -Ctx $Ctx -RemotePath $manifestFile -CacheKey 'manifest' } catch {}
+            if ($mParsed -is [System.Collections.IDictionary]) {
+                $cid = if ($mParsed['catalogId']) { [string]$mParsed['catalogId'] } else { 'default' }
+                $cname = if ($mParsed['catalogName']) { [string]$mParsed['catalogName'] } else { 'UCLAssets Shared Catalog' }
+                $baseState = New-EmptyCatalogState -CatalogId $cid -CatalogName $cname
+                if ($mParsed['channels'] -is [System.Collections.IDictionary]) { $baseState['channels'] = $mParsed['channels'] }
+                if ($mParsed['channelGroups'] -is [System.Collections.IDictionary]) { $baseState['channelGroups'] = $mParsed['channelGroups'] }
+                if ($mParsed['palettes'] -is [System.Collections.IDictionary]) { $baseState['palettes'] = $mParsed['palettes'] }
+                if ($mParsed['relatedCategories']) { $baseState['relatedCategories'] = Ensure-ArrayList $mParsed['relatedCategories'] }
+                if ($mParsed['relatedLinks'] -is [System.Collections.IDictionary]) { $baseState['relatedLinks'] = $mParsed['relatedLinks'] }
+                if ($mParsed['streamRules'] -is [System.Collections.IDictionary]) { $baseState['streamRules'] = $mParsed['streamRules'] }
+                $Ctx.RawState = $baseState
+                foreach ($oid in (Ensure-ArrayList $mParsed['appliedOpIds'])) {
+                    $Ctx.AppliedOpIds[[string]$oid] = $true
+                }
+                if ($mParsed['channelStats'] -is [System.Collections.IDictionary]) {
+                    foreach ($ck in $mParsed['channelStats'].psbase.Keys) {
+                        $cs = Ensure-Hashtable $mParsed['channelStats'][$ck]
+                        $Ctx.ChannelStats[$ck] = @{
+                            itemCount    = [int]$cs['itemCount']
+                            tagKeys      = (Ensure-ArrayList $cs['tagKeys'])
+                            brokenCount  = [int]$cs['brokenCount']
+                            flaggedCount = [int]$cs['flaggedCount']
+                        }
+                    }
+                }
+                if ($mParsed['portabilityStats'] -is [System.Collections.IDictionary]) {
+                    $ps = $mParsed['portabilityStats']
+                    $Ctx.PortabilityStatsCache = @{
+                        portableItems       = [int]$ps['portableItems']
+                        absoluteItems       = [int]$ps['absoluteItems']
+                        portableStreamRules = [int]$ps['portableStreamRules']
+                        absoluteStreamRules = [int]$ps['absoluteStreamRules']
+                    }
+                }
+            } else {
+                $Ctx.RawState = New-EmptyCatalogState
+            }
+        } else {
+            $Ctx.StorageFormat = 'v1_snapshot'
+            if ([System.IO.File]::Exists($snapFile)) {
+                try {
+                    $parsed = Read-CachedShardJson -Ctx $Ctx -RemotePath $snapFile -CacheKey 'snapshot_v1'
+                    if (($parsed -is [System.Collections.IDictionary]) -and $parsed['state']) {
+                        $Ctx.RawState = $parsed['state']
+                        foreach ($oid in (Ensure-ArrayList $parsed['appliedOpIds'])) {
+                            $Ctx.AppliedOpIds[[string]$oid] = $true
+                        }
+                    } else {
+                        $Ctx.RawState = New-EmptyCatalogState
+                    }
+                } catch {
+                    $Ctx.RawState = New-EmptyCatalogState
+                }
+            } else {
+                $mName = 'UCLAssets Shared Catalog'
+                $mId = 'default'
+                if ([System.IO.File]::Exists($metaFile)) {
+                    try {
+                        $m = ConvertFrom-SafeJson (Read-Utf8Text $metaFile)
+                        if ($m['catalogName']) { $mName = [string]$m['catalogName'] }
+                        if ($m['catalogId']) { $mId = [string]$m['catalogId'] }
+                    } catch {}
+                }
+                $Ctx.RawState = New-EmptyCatalogState -CatalogId $mId -CatalogName $mName
+            }
+            if ($Ctx.RawState['items'] -is [System.Collections.IDictionary]) {
+                foreach ($it in $Ctx.RawState['items'].psbase.Values) {
+                    Extract-ItemSearchTextIntoCtx -Ctx $Ctx -Item $it
+                }
+            }
+            if ($Ctx.RawState['channels'] -is [System.Collections.IDictionary]) {
+                foreach ($cid in $Ctx.RawState['channels'].psbase.Keys) {
+                    $Ctx.LoadedChannels[[string]$cid] = $true
+                    $Ctx.LoadedSearchTextChannels[[string]$cid] = $true
+                }
+            }
+        }
+
         $Ctx.LastSnapshotSig = $sig
         $changed = $true
         $didFullReset = $true
@@ -996,18 +1594,11 @@ function Sync-CatalogStore {
         }
     }
 
-    if ($needsReplay) {
-        $Ctx.RawState = Copy-DeepCatalogValue $Ctx.SnapshotState
-        $Ctx.AppliedOpIds = @{}
-        foreach ($k in $Ctx.SnapshotAppliedOpIds.psbase.Keys) { $Ctx.AppliedOpIds[$k] = $true }
-        $Ctx.ProcessedFiles = @{}
-        $Ctx.LastFilenameApplied = ''
-        foreach ($f in $opFiles) {
-            [void](Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f -IncrementalHydrate $false -PreloadedOps $PreloadedOps)
-        }
-        $changed = $true
-        $didFullReset = $true
-    } elseif ($unseen.Count -gt 0) {
+    if ($needsReplay -and -not $didFullReset) {
+        return (Sync-CatalogStore -Ctx $Ctx -ForceReset $true -PreloadedOps $PreloadedOps)
+    }
+
+    if ($unseen.Count -gt 0) {
         $incHydrate = (-not $didFullReset)
         foreach ($f in $unseen) {
             if (Apply-OpFileIfUnseen -Ctx $Ctx -OpsDir $opsDir -FileName $f -IncrementalHydrate $incHydrate -PreloadedOps $PreloadedOps) { $changed = $true }
@@ -1029,6 +1620,10 @@ function Sync-CatalogStore {
     if ($changed) {
         if ($didFullReset) {
             $Ctx.State = ConvertTo-HydratedState -RawState $Ctx.RawState -CatalogPath ([string]$Ctx.CatalogPath)
+        }
+        Update-AllLoadedChannelStats -Ctx $Ctx
+        if (Test-AreAllChannelsLoaded $Ctx) {
+            $Ctx.PortabilityStatsCache = Get-PortabilityStats -RawState $Ctx.RawState
         }
         $Ctx.Revision += 1
     }
@@ -1242,19 +1837,118 @@ function Invoke-CompactCatalog {
 
     try {
         Sync-CatalogStore -Ctx $Ctx -ForceReset $true | Out-Null
-        $snapFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'snapshot.json')
-        $opsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'ops')
+        Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $true
 
+        $channelsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'channels')
+        $searchTextDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'search-text')
+        $manifestFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'manifest.json')
+        $legacySnapFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'snapshot.json')
+        $opsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'ops')
+        [void][System.IO.Directory]::CreateDirectory($channelsDir)
+        [void][System.IO.Directory]::CreateDirectory($searchTextDir)
+
+        $compactedAt = [DateTime]::UtcNow.ToString('o')
         $appliedList = New-Object System.Collections.ArrayList
         foreach ($id in $Ctx.AppliedOpIds.psbase.Keys) { [void]$appliedList.Add($id) }
 
-        $snap = @{
-            schemaVersion = 1
-            compactedAt   = [DateTime]::UtcNow.ToString('o')
-            appliedOpIds  = $appliedList
-            state         = $Ctx.RawState
+        # Group raw items, comments, and search texts by channelId
+        $itemsByCh = @{}
+        $commentsByCh = @{}
+        $textsByCh = @{}
+        foreach ($cid in $Ctx.RawState['channels'].psbase.Keys) {
+            $itemsByCh[[string]$cid] = @{}
+            $commentsByCh[[string]$cid] = @{}
+            $textsByCh[[string]$cid] = @{}
         }
-        Write-AtomicUtf8Text $snapFile (ConvertTo-SafeJson $snap)
+
+        if ($Ctx.RawState['items'] -is [System.Collections.IDictionary]) {
+            foreach ($iid in $Ctx.RawState['items'].psbase.Keys) {
+                $rawIt = $Ctx.RawState['items'][$iid]
+                if (-not ($rawIt -is [System.Collections.IDictionary])) { continue }
+                $cid = [string]$rawIt['channelId']
+                if (-not $cid -or -not $itemsByCh.ContainsKey($cid)) { continue }
+                Extract-ItemSearchTextIntoCtx -Ctx $Ctx -Item $rawIt
+                $itemsByCh[$cid][$iid] = $rawIt
+                if ($Ctx.RawState['comments'] -is [System.Collections.IDictionary] -and $Ctx.RawState['comments'].ContainsKey($iid)) {
+                    $commentsByCh[$cid][$iid] = $Ctx.RawState['comments'][$iid]
+                }
+                if ($Ctx.SearchTexts.ContainsKey($iid)) {
+                    $textsByCh[$cid][$iid] = $Ctx.SearchTexts[$iid]
+                }
+            }
+        }
+
+        $activeSafeNames = @{}
+        foreach ($cid in $itemsByCh.psbase.Keys) {
+            $safeName = Get-SafeShardFileName $cid
+            $activeSafeNames["$safeName.json"] = $true
+
+            $chPayload = @{
+                schemaVersion = 2
+                channelId     = $cid
+                compactedAt   = $compactedAt
+                items         = $itemsByCh[$cid]
+                comments      = $commentsByCh[$cid]
+            }
+            $chJson = ConvertTo-SafeJson $chPayload
+            $chFile = [System.IO.Path]::Combine($channelsDir, "$safeName.json")
+            Write-AtomicUtf8Text $chFile $chJson
+            Write-LocalShardCache -Ctx $Ctx -RemotePath $chFile -CacheKey "ch_$safeName" -JsonText $chJson
+
+            $stFile = [System.IO.Path]::Combine($searchTextDir, "$safeName.json")
+            if ($textsByCh[$cid].Count -gt 0) {
+                $stPayload = @{
+                    schemaVersion = 2
+                    channelId     = $cid
+                    compactedAt   = $compactedAt
+                    texts         = $textsByCh[$cid]
+                }
+                $stJson = ConvertTo-SafeJson $stPayload
+                Write-AtomicUtf8Text $stFile $stJson
+                Write-LocalShardCache -Ctx $Ctx -RemotePath $stFile -CacheKey "st_$safeName" -JsonText $stJson
+            } elseif ([System.IO.File]::Exists($stFile)) {
+                try { [System.IO.File]::Delete($stFile) } catch {}
+            }
+        }
+
+        Update-AllLoadedChannelStats -Ctx $Ctx
+        $pStats = Get-PortabilityStats -RawState $Ctx.RawState
+        $Ctx.PortabilityStatsCache = $pStats
+
+        # Write manifest.json LAST so readers never see a manifest pointing to unwritten shards
+        $manifest = @{
+            schemaVersion     = 2
+            compactedAt       = $compactedAt
+            appliedOpIds      = $appliedList
+            catalogId         = [string]$Ctx.RawState['catalogId']
+            catalogName       = [string]$Ctx.RawState['catalogName']
+            channels          = $Ctx.RawState['channels']
+            channelGroups     = $Ctx.RawState['channelGroups']
+            palettes          = $Ctx.RawState['palettes']
+            relatedCategories = $Ctx.RawState['relatedCategories']
+            relatedLinks      = $Ctx.RawState['relatedLinks']
+            streamRules       = $Ctx.RawState['streamRules']
+            channelStats      = $Ctx.ChannelStats
+            portabilityStats  = $pStats
+        }
+        $manifestJson = ConvertTo-SafeJson $manifest
+        Write-AtomicUtf8Text $manifestFile $manifestJson
+        Write-LocalShardCache -Ctx $Ctx -RemotePath $manifestFile -CacheKey 'manifest' -JsonText $manifestJson
+
+        # Clean up orphaned shards for deleted channels and superseded legacy snapshot.json
+        foreach ($dirToClean in @($channelsDir, $searchTextDir)) {
+            if ([System.IO.Directory]::Exists($dirToClean)) {
+                foreach ($sf in [System.IO.Directory]::GetFiles($dirToClean, '*.json')) {
+                    $sn = [System.IO.Path]::GetFileName($sf)
+                    if (-not $sn.StartsWith('.tmp_') -and -not $activeSafeNames.ContainsKey($sn)) {
+                        try { [System.IO.File]::Delete($sf) } catch {}
+                    }
+                }
+            }
+        }
+        if ([System.IO.File]::Exists($legacySnapFile)) {
+            try { [System.IO.File]::Delete($legacySnapFile) } catch {}
+        }
 
         $graceMs = if ($Force) { 1000 } else { $script:OpGraceMs }
         $removed = 0

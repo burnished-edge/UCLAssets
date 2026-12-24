@@ -1,13 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, ExternalLink, GripVertical, Link2, Plus, Trash2 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+import type { ContentItem } from '../types/catalog';
 
 export const RelatedContentLens: React.FC = () => {
   const focusedItemId = useAppStore((s) => s.focusedItemId);
   const catalog = useAppStore((s) => s.catalog);
   const status = useAppStore((s) => s.status);
+  const ensureItemsLoaded = useAppStore((s) => s.ensureItemsLoaded);
+  const mergeItemsIntoCache = useAppStore((s) => s.mergeItemsIntoCache);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const selectItem = useAppStore((s) => s.selectItem);
   const sendToDragTray = useAppStore((s) => s.sendToDragTray);
@@ -17,6 +20,7 @@ export const RelatedContentLens: React.FC = () => {
     catalog.relatedCategories[0]?.name || 'Specifications'
   );
   const [linkQuery, setLinkQuery] = useState('');
+  const [candidateTargets, setCandidateTargets] = useState<ContentItem[]>([]);
   const [newCategoryName, setNewCategoryName] = useState('');
 
   const item = focusedItemId ? catalog.items[focusedItemId] : null;
@@ -38,19 +42,32 @@ export const RelatedContentLens: React.FC = () => {
     return Array.from(byCat.entries());
   }, [catalog.relatedLinks, item]);
 
-  const candidateTargets = useMemo(() => {
-    if (!item || !linkQuery.trim()) return [];
-    const q = linkQuery.trim().toLowerCase();
-    return Object.values(catalog.items)
-      .filter(
-        (cand) =>
-          cand.id !== item.id &&
-          (cand.displayName.toLowerCase().includes(q) ||
-            cand.filePath.toLowerCase().includes(q) ||
-            cand.fileExtension.toLowerCase().includes(q))
-      )
-      .slice(0, 12);
-  }, [catalog.items, item, linkQuery]);
+  useEffect(() => {
+    const otherIds = groupedLinks.flatMap(([, entries]) => entries.map((e) => e.otherId));
+    if (otherIds.length > 0) void ensureItemsLoaded(otherIds);
+  }, [groupedLinks, ensureItemsLoaded]);
+
+  useEffect(() => {
+    if (!item || !linkQuery.trim()) {
+      setCandidateTargets([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.queryItems({ query: linkQuery.trim(), limit: 15 });
+        if (cancelled) return;
+        mergeItemsIntoCache(res.items, res.comments);
+        setCandidateTargets(res.items.filter((c) => c.id !== item.id).slice(0, 12));
+      } catch {
+        // ignore
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [item, linkQuery, mergeItemsIntoCache]);
 
   if (!item) {
     return (

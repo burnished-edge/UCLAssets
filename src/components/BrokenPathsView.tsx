@@ -1,12 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw, Replace } from 'lucide-react';
 import { api } from '../api/client';
 import { getSortedChannels, useAppStore } from '../store/useAppStore';
-import type { PathReplacePreviewRow, StreamRuleReplacePreviewRow } from '../types/catalog';
+import type { ContentItem, PathReplacePreviewRow, StreamRuleReplacePreviewRow } from '../types/catalog';
 
 export const BrokenPathsView: React.FC = () => {
   const catalog = useAppStore((s) => s.catalog);
   const status = useAppStore((s) => s.status);
+  const catalogVersion = useAppStore((s) => s.catalogVersion);
+  const mergeItemsIntoCache = useAppStore((s) => s.mergeItemsIntoCache);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
   const selectItem = useAppStore((s) => s.selectItem);
   const addToast = useAppStore((s) => s.addToast);
@@ -20,15 +22,26 @@ export const BrokenPathsView: React.FC = () => {
   const [previewRules, setPreviewRules] = useState<StreamRuleReplacePreviewRow[]>([]);
   const [previewSidecarCount, setPreviewSidecarCount] = useState(0);
   const [applying, setApplying] = useState(false);
+  const [brokenItems, setBrokenItems] = useState<ContentItem[]>([]);
 
   const channels = getSortedChannels(catalog);
-  const brokenItems = useMemo(
-    () =>
-      Object.values(catalog.items)
-        .filter((i) => i.status === 'broken_path')
-        .sort((a, b) => a.displayName.localeCompare(b.displayName)),
-    [catalog.items]
-  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .queryItems({ onlyBroken: true, sortBy: 'name', sortDir: 'asc', offset: 0, limit: 2000 })
+      .then((res) => {
+        if (cancelled) return;
+        mergeItemsIntoCache(res.items, res.comments);
+        setBrokenItems(res.items);
+      })
+      .catch(() => {
+        // ignore transient error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [catalogVersion, mergeItemsIntoCache]);
 
   const handleVerifyAll = async () => {
     setVerifying(true);

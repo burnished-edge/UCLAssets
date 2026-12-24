@@ -131,7 +131,7 @@ function Discover-IndexableFiles {
                     $fnLow = $fn.ToLowerInvariant()
                     if ($fn.StartsWith('.uclassets')) { continue }
                     if ($fnLow.EndsWith('.uclassets.json') -or $fnLow -eq 'uclassets-metadata.json' -or $fnLow -eq 'uclassets-metadata.json.tmp' -or $fnLow -eq '_uclassets_export_log.txt') { continue }
-                    if ($isCatalogRoot -and ($fn -ieq 'catalog.meta.json' -or $fn -ieq 'snapshot.json')) { continue }
+                    if ($isCatalogRoot -and ($fn -ieq 'catalog.meta.json' -or $fn -ieq 'snapshot.json' -or $fn -ieq 'manifest.json' -or $fn -ieq 'aec-taxonomy.json')) { continue }
                     if ($fn -match '\.\d{4}\.(rvt|rfa|rte|rft)$') {
                         $skippedBackups++
                         continue
@@ -150,7 +150,7 @@ function Discover-IndexableFiles {
                     $dn = [System.IO.Path]::GetFileName($d)
                     $dnLow = $dn.ToLowerInvariant()
                     if ($dnLow -eq 'thumbnails' -or $dnLow -eq '.thumbs' -or $dn.StartsWith('.uclassets')) { continue }
-                    if ($isCatalogRoot -and ($dnLow -eq 'ops' -or $dnLow -eq 'thumbs' -or $dnLow -eq 'locks')) { continue }
+                    if ($isCatalogRoot -and ($dnLow -eq 'ops' -or $dnLow -eq 'thumbs' -or $dnLow -eq 'locks' -or $dnLow -eq 'channels' -or $dnLow -eq 'search-text')) { continue }
                     $subfolderCount++
                     $nextSegs = $segs + @($dn)
                     $queue.Enqueue(@{ dir = $d; segs = $nextSegs })
@@ -175,6 +175,7 @@ function Invoke-IndexPathsIntoChannel {
     Sync-CatalogStore -Ctx $Ctx | Out-Null
     $channelId = [string]$Options['channelId']
     if (-not $Ctx.State['channels'].ContainsKey($channelId)) { throw "Channel not found: $channelId" }
+    Ensure-ChannelLoaded -Ctx $Ctx -ChannelId $channelId
 
     $channelObj = $Ctx.State['channels'][$channelId]
     $chProfile = if ($channelObj['autoTagProfile']) { [string]$channelObj['autoTagProfile'] } else { 'general' }
@@ -414,6 +415,8 @@ function Invoke-RetagChannelItems {
     if (-not $Ctx.State['channels'].ContainsKey($ChannelId)) {
         throw "Channel not found: $ChannelId"
     }
+    Ensure-ChannelLoaded -Ctx $Ctx -ChannelId $ChannelId
+    Ensure-SearchTextLoaded -Ctx $Ctx -ChannelId $ChannelId
 
     $chObj = $Ctx.State['channels'][$ChannelId]
     $chProfile = if ($chObj['autoTagProfile']) { [string]$chObj['autoTagProfile'] } else { 'general' }
@@ -454,11 +457,17 @@ function Invoke-RetagChannelItems {
             $folderSegs = @($dirName)
         }
 
+        $exMetaWithText = $item['metadata']
+        if ($Ctx.SearchTexts.ContainsKey($iid)) {
+            $exMetaWithText = Copy-ShallowDict $item['metadata']
+            $exMetaWithText['extractedText'] = [string]$Ctx.SearchTexts[$iid]['text']
+        }
+
         [void]$workItems.Add(@{
             index         = $wIdx
             filePath      = $fp
             relSegments   = $folderSegs
-            existingMeta  = $item['metadata']
+            existingMeta  = $exMetaWithText
             displayName   = [string]$item['displayName']
             fileExtension = [string]$item['fileExtension']
         })
@@ -549,6 +558,7 @@ function Invoke-RetagChannelItems {
 function Invoke-VerifyAllPaths {
     param($Ctx, [string]$ChannelId = '')
     Sync-CatalogStore -Ctx $Ctx | Out-Null
+    if ($ChannelId) { Ensure-ChannelLoaded -Ctx $Ctx -ChannelId $ChannelId } else { Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false }
     $updates = New-Object System.Collections.ArrayList
     $checked = 0; $broken = 0; $repaired = 0
 
@@ -574,6 +584,8 @@ function Invoke-VerifyAllPaths {
 function Get-PathReplacePreview {
     param($Ctx, $Params)
     Sync-CatalogStore -Ctx $Ctx | Out-Null
+    $chFilter = [string]$Params['channelId']
+    if ($chFilter) { Ensure-ChannelLoaded -Ctx $Ctx -ChannelId $chFilter } else { Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false }
     $find = [string]$Params['find']
     $replace = [string]$Params['replace']
     $rows = New-Object System.Collections.ArrayList
@@ -582,7 +594,6 @@ function Get-PathReplacePreview {
     $ci = if ($Params.ContainsKey('caseInsensitive')) { [bool]$Params['caseInsensitive'] } else { $true }
     $opts = if ($ci) { [System.Text.RegularExpressions.RegexOptions]::IgnoreCase } else { [System.Text.RegularExpressions.RegexOptions]::None }
     $re = New-Object System.Text.RegularExpressions.Regex([regex]::Escape($find), $opts)
-    $chFilter = [string]$Params['channelId']
     $onlyBroken = [bool]$Params['onlyBroken']
 
     foreach ($item in $Ctx.State['items'].psbase.Values) {
@@ -757,6 +768,7 @@ function Invoke-ConvertCatalogToPortable {
     if (-not $Ctx.Connected -or -not $Ctx.CatalogPath) {
         throw 'No shared catalog is currently connected.'
     }
+    Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
 
     $catPath = [string]$Ctx.CatalogPath
     $dryRun = if ($Params.ContainsKey('dryRun')) { [bool]$Params['dryRun'] } else { $false }
@@ -879,6 +891,7 @@ function Invoke-SyncStreamRule {
     Sync-CatalogStore -Ctx $Ctx | Out-Null
     if (-not $Ctx.State['streamRules'].ContainsKey($RuleId)) { throw "Stream rule not found: $RuleId" }
     $rule = $Ctx.State['streamRules'][$RuleId]
+    Ensure-ChannelLoaded -Ctx $Ctx -ChannelId ([string]$rule['channelId'])
     $rootPath = [string]$rule['rootPath']
     if (-not [System.IO.Directory]::Exists($rootPath)) { throw "Stream root folder missing: $rootPath" }
 

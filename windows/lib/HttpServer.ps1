@@ -266,8 +266,24 @@ function Invoke-HandleHttpClient {
             $res['status'] = Get-CatalogStatus $Ctx
             Send-HttpJson $stream 200 $res
         }
-        elseif ($pathname -eq '/api/catalog' -and $method -eq 'GET') {
+        elseif ($pathname -eq '/api/catalog/manifest' -and $method -eq 'GET') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             Sync-CatalogStore -Ctx $Ctx | Out-Null
+            Send-HttpJson $stream 200 @{
+                status           = (Get-CatalogStatus $Ctx)
+                manifest         = (Get-CatalogManifest $Ctx)
+                personalPalettes = (Get-PersonalPalettesList $Ctx)
+            }
+        }
+        elseif ($pathname -eq '/api/items/query' -and $method -eq 'POST') {
+            $qRes = Invoke-QueryCatalogItems -Ctx $Ctx -Params $bodyObj
+            Send-HttpJson $stream 200 $qRes
+            if ($null -ne $OnActivity) { & $OnActivity }
+        }
+        elseif ($pathname -eq '/api/catalog' -and $method -eq 'GET') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
+            Sync-CatalogStore -Ctx $Ctx | Out-Null
+            Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
             Send-HttpJson $stream 200 @{
                 status           = (Get-CatalogStatus $Ctx)
                 catalog          = $Ctx.State
@@ -275,7 +291,7 @@ function Invoke-HandleHttpClient {
             }
         }
         elseif ($pathname -eq '/api/sync/status' -and $method -eq 'GET') {
-            Sync-CatalogStore -Ctx $Ctx | Out-Null
+            if ($Ctx.Connected) { Sync-CatalogStore -Ctx $Ctx | Out-Null }
             $st = Get-CatalogStatus $Ctx
             $since = -1
             if ($req.Query['since']) { [void][int]::TryParse($req.Query['since'], [ref]$since) }
@@ -284,8 +300,12 @@ function Invoke-HandleHttpClient {
             Send-HttpJson $stream 200 $st
         }
         elseif ($pathname -eq '/api/ops' -and $method -eq 'POST') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             $op = Add-CatalogOp -Ctx $Ctx -Type ([string]$bodyObj['type']) -Payload (Ensure-Hashtable $bodyObj['payload'])
-            Send-HttpJson $stream 200 @{ ok = $true; op = $op; status = (Get-CatalogStatus $Ctx); catalog = $Ctx.State }
+            $wantCat = if ($bodyObj.ContainsKey('returnCatalog')) { [bool]$bodyObj['returnCatalog'] } else { $true }
+            $respObj = @{ ok = $true; op = $op; status = (Get-CatalogStatus $Ctx); manifest = (Get-CatalogManifest $Ctx) }
+            if ($wantCat) { $respObj['catalog'] = $Ctx.State }
+            Send-HttpJson $stream 200 $respObj
         }
         elseif ($pathname -eq '/api/personal-palettes' -and $method -eq 'POST') {
             $pals = Save-PersonalPalettesList -Ctx $Ctx -Palettes $bodyObj['palettes']
@@ -366,15 +386,20 @@ function Invoke-HandleHttpClient {
             Send-HttpJson $stream 200 @{ thumbnailId = $tid; status = (Get-CatalogStatus $Ctx) }
         }
         elseif ($pathname -eq '/api/files/raw' -and $method -eq 'GET') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             $fp = [string]$req.Query['path']
             $norm = Normalize-ComparePath $fp
             $allowed = $false
-            foreach ($it in $Ctx.State['items'].psbase.Values) {
-                $sidePdf = if ($it['metadata'] -is [System.Collections.IDictionary]) { [string]$it['metadata']['sidecarPdfPath'] } else { '' }
-                $sideImg = if ($it['metadata'] -is [System.Collections.IDictionary]) { [string]$it['metadata']['sidecarPath'] } else { '' }
-                if ((Normalize-ComparePath ([string]$it['filePath'])) -eq $norm -or (Normalize-ComparePath $sidePdf) -eq $norm -or (Normalize-ComparePath $sideImg) -eq $norm) {
-                    $allowed = $true; break
+            for ($pass = 0; $pass -lt 2; $pass++) {
+                foreach ($it in $Ctx.State['items'].psbase.Values) {
+                    $sidePdf = if ($it['metadata'] -is [System.Collections.IDictionary]) { [string]$it['metadata']['sidecarPdfPath'] } else { '' }
+                    $sideImg = if ($it['metadata'] -is [System.Collections.IDictionary]) { [string]$it['metadata']['sidecarPath'] } else { '' }
+                    if ((Normalize-ComparePath ([string]$it['filePath'])) -eq $norm -or (Normalize-ComparePath $sidePdf) -eq $norm -or (Normalize-ComparePath $sideImg) -eq $norm) {
+                        $allowed = $true; break
+                    }
                 }
+                if ($allowed -or (Test-AreAllChannelsLoaded $Ctx)) { break }
+                Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
             }
             if (-not $allowed) { Send-HttpJson $stream 403 @{ error = 'Not in catalog' } }
             elseif (-not [System.IO.File]::Exists($fp)) { Send-HttpJson $stream 404 @{ error = 'File not found' } }
@@ -474,6 +499,10 @@ function Invoke-HandleHttpClient {
             Send-HttpJson $stream 200 @{ summary = $sum; status = (Get-CatalogStatus $Ctx); catalog = $Ctx.State }
         }
         elseif ($pathname -eq '/api/drag-tray/items' -and $method -eq 'GET') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
+            foreach ($id in $Ctx.DragTrayItemIds) {
+                if (-not $Ctx.State['items'].ContainsKey([string]$id)) { Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false; break }
+            }
             $items = New-Object System.Collections.ArrayList
             foreach ($id in $Ctx.DragTrayItemIds) {
                 if ($Ctx.State['items'].ContainsKey([string]$id)) { [void]$items.Add($Ctx.State['items'][[string]$id]) }
@@ -481,6 +510,7 @@ function Invoke-HandleHttpClient {
             Send-HttpJson $stream 200 @{ itemIds = $Ctx.DragTrayItemIds; items = $items }
         }
         elseif ($pathname -eq '/api/drag-tray/items' -and $method -eq 'POST') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             $mode = if ($bodyObj['mode']) { [string]$bodyObj['mode'] } else { 'replace' }
             $incoming = Ensure-ArrayList $bodyObj['itemIds']
             if ($mode -eq 'replace') { $Ctx.DragTrayItemIds = $incoming }
@@ -491,6 +521,9 @@ function Invoke-HandleHttpClient {
                 $kept = New-Object System.Collections.ArrayList
                 foreach ($x in $Ctx.DragTrayItemIds) { if (-not $rm.ContainsKey([string]$x)) { [void]$kept.Add($x) } }
                 $Ctx.DragTrayItemIds = $kept
+            }
+            foreach ($id in $Ctx.DragTrayItemIds) {
+                if (-not $Ctx.State['items'].ContainsKey([string]$id)) { Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false; break }
             }
             $items = New-Object System.Collections.ArrayList
             foreach ($id in $Ctx.DragTrayItemIds) {
@@ -511,30 +544,53 @@ function Invoke-HandleHttpClient {
             Send-HttpJson $stream 200 $res
         }
         elseif ($pathname -eq '/api/backup/export' -and $method -eq 'GET') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             Sync-CatalogStore -Ctx $Ctx | Out-Null
+            Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $true
+            $exportState = Copy-ShallowDict $Ctx.RawState
+            $exportItems = @{}
+            foreach ($iid in $Ctx.RawState['items'].psbase.Keys) {
+                $itCopy = Copy-ShallowDict $Ctx.RawState['items'][$iid]
+                if ($Ctx.SearchTexts.ContainsKey($iid) -and $Ctx.SearchTexts[$iid]['text']) {
+                    $mCopy = Copy-ShallowDict $itCopy['metadata']
+                    $mCopy['extractedText'] = [string]$Ctx.SearchTexts[$iid]['text']
+                    $itCopy['metadata'] = $mCopy
+                }
+                $exportItems[$iid] = $itCopy
+            }
+            $exportState['items'] = $exportItems
             Send-HttpJson $stream 200 @{
                 exportedAt       = [DateTime]::UtcNow.ToString('o')
-                catalogState     = $Ctx.RawState
+                catalogState     = $exportState
                 personalPalettes = (Get-PersonalPalettesList $Ctx)
             }
         }
         elseif ($pathname -eq '/api/backup/import' -and $method -eq 'POST') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
             if ($bodyObj['catalogState']) {
                 $opsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'ops')
                 if ([System.IO.Directory]::Exists($opsDir)) {
                     foreach ($f in [System.IO.Directory]::GetFiles($opsDir, '*.json')) { try { [System.IO.File]::Delete($f) } catch {} }
                 }
+                $manifestFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'manifest.json')
+                if ([System.IO.File]::Exists($manifestFile)) { try { [System.IO.File]::Delete($manifestFile) } catch {} }
                 $snapFile = [System.IO.Path]::Combine($Ctx.CatalogPath, 'snapshot.json')
                 $snap = @{ schemaVersion = 1; compactedAt = [DateTime]::UtcNow.ToString('o'); appliedOpIds = @(); state = $bodyObj['catalogState'] }
                 Write-AtomicUtf8Text $snapFile (ConvertTo-SafeJson $snap)
                 Sync-CatalogStore -Ctx $Ctx -ForceReset $true | Out-Null
+                Invoke-CompactCatalog -Ctx $Ctx -Force $true | Out-Null
+                Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
             }
             if ($bodyObj['personalPalettes']) { Save-PersonalPalettesList -Ctx $Ctx -Palettes $bodyObj['personalPalettes'] | Out-Null }
-            Send-HttpJson $stream 200 @{ ok = $true; status = (Get-CatalogStatus $Ctx); catalog = $Ctx.State; personalPalettes = (Get-PersonalPalettesList $Ctx) }
+            Send-HttpJson $stream 200 @{ ok = $true; status = (Get-CatalogStatus $Ctx); manifest = (Get-CatalogManifest $Ctx); catalog = $Ctx.State; personalPalettes = (Get-PersonalPalettesList $Ctx) }
         }
         elseif ($pathname -eq '/api/pat/inspect' -and $method -eq 'GET') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             $itemId = [string]$req.Query['itemId']
+            if ($itemId -and -not $Ctx.State['items'].ContainsKey($itemId)) {
+                Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
+            }
             if (-not $itemId -or -not $Ctx.State['items'].ContainsKey($itemId)) {
                 Send-HttpJson $stream 404 @{ error = 'Pattern item not found.' }
             } else {
@@ -553,8 +609,12 @@ function Invoke-HandleHttpClient {
             }
         }
         elseif ($pathname -eq '/api/pat/save' -and $method -eq 'POST') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
             $itemId = [string]$bodyObj['itemId']
+            if ($itemId -and -not $Ctx.State['items'].ContainsKey($itemId)) {
+                Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
+            }
             if (-not $itemId -or -not $Ctx.State['items'].ContainsKey($itemId)) {
                 Send-HttpJson $stream 404 @{ error = 'Pattern item not found.' }
             } else {
@@ -655,8 +715,12 @@ function Invoke-HandleHttpClient {
             }
         }
         elseif ($pathname -eq '/api/pat/split' -and $method -eq 'POST') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
             $itemId = [string]$bodyObj['itemId']
+            if ($itemId -and -not $Ctx.State['items'].ContainsKey($itemId)) {
+                Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
+            }
             if (-not $itemId -or -not $Ctx.State['items'].ContainsKey($itemId)) {
                 Send-HttpJson $stream 404 @{ error = 'Pattern item not found.' }
             } else {
@@ -714,7 +778,14 @@ function Invoke-HandleHttpClient {
             }
         }
         elseif ($pathname -eq '/api/pat/export' -and $method -eq 'POST') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             $itemIds = Ensure-ArrayList $bodyObj['itemIds']
+            foreach ($chkId in $itemIds) {
+                if (-not $Ctx.State['items'].ContainsKey([string]$chkId)) {
+                    Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
+                    break
+                }
+            }
             $defs = New-Object System.Collections.ArrayList
             $warns = New-Object System.Collections.ArrayList
             foreach ($id in $itemIds) {
@@ -778,6 +849,7 @@ function Invoke-HandleHttpClient {
             }
         }
         elseif ($pathname -match '^/api/channels/([^/]+)/retag$' -and $method -eq 'POST') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
             $channelId = [Uri]::UnescapeDataString($matches[1])
             Sync-CatalogStore -Ctx $Ctx | Out-Null
@@ -792,10 +864,25 @@ function Invoke-HandleHttpClient {
                 if ($null -ne $OnActivity) { & $OnActivity }
             }
         }
+        elseif ($pathname -match '^/api/items/([^/]+)/extracted-text$' -and $method -eq 'GET') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
+            Sync-CatalogStore -Ctx $Ctx | Out-Null
+            $itemId = [Uri]::UnescapeDataString($matches[1])
+            $et = Get-ItemExtractedText -Ctx $Ctx -ItemId $itemId
+            if ($null -eq $et) {
+                Send-HttpJson $stream 404 @{ error = "Item not found: $itemId" }
+            } else {
+                Send-HttpJson $stream 200 $et
+            }
+        }
         elseif ($pathname -match '^/api/items/([^/]+)/extracted-text$' -and $method -eq 'POST') {
+            Ensure-CatalogConnected -Ctx $Ctx | Out-Null
             if ($Ctx.ReadOnly) { throw 'READ_ONLY: Shared catalog is read-only.' }
             $itemId = [Uri]::UnescapeDataString($matches[1])
             Sync-CatalogStore -Ctx $Ctx | Out-Null
+            if (-not $Ctx.State['items'].ContainsKey($itemId)) {
+                Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $false
+            }
             if (-not $Ctx.State['items'].ContainsKey($itemId)) {
                 Send-HttpJson $stream 404 @{ error = "Item not found: $itemId" }
             } else {

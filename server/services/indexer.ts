@@ -179,7 +179,7 @@ export function discoverIndexableFiles(options: {
 
         if (ent.isDirectory()) {
           if (low === 'thumbnails' || low === '.thumbs') continue;
-          if (isCatalogRoot && (low === 'ops' || low === 'thumbs' || low === 'locks')) continue;
+          if (isCatalogRoot && (low === 'ops' || low === 'thumbs' || low === 'locks' || low === 'channels' || low === 'search-text')) continue;
           subfolderCount += 1;
           queue.push({ dir: full, segs: [...segs, ent.name] });
         } else if (ent.isFile()) {
@@ -191,7 +191,7 @@ export function discoverIndexableFiles(options: {
           ) {
             continue;
           }
-          if (isCatalogRoot && (low === 'catalog.meta.json' || low === 'snapshot.json')) continue;
+          if (isCatalogRoot && (low === 'catalog.meta.json' || low === 'snapshot.json' || low === 'manifest.json' || low === 'aec-taxonomy.json')) continue;
           if (REVIT_BACKUP_RE.test(ent.name)) {
             skippedBackups += 1;
             continue;

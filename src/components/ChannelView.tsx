@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -17,8 +17,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
-import { collectChannelFacets, type SortField } from '../utils/searchEngine';
-import { ContentCard } from './ContentCard';
+import type { ContentItem, KeyCardStatBucket, QueryFacetGroup } from '../types/catalog';
+import type { SortField } from '../utils/searchEngine';
 import { ContextMenu, type ContextMenuState } from './ContextMenu';
 import {
   AddToPaletteModal,
@@ -27,12 +27,19 @@ import {
   IndexFolderModal,
 } from './IndexAndUrlModals';
 import { KeyCardsSection } from './KeyCardsSection';
+import { VirtualizedContentGrid } from './VirtualizedContentGrid';
+
+const PAGE_LIMIT = 120;
 
 export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const catalog = useAppStore((s) => s.catalog);
   const status = useAppStore((s) => s.status);
+  const storeChannelStats = useAppStore((s) => s.channelStats);
+  const catalogVersion = useAppStore((s) => s.catalogVersion);
+  const mergeItemsIntoCache = useAppStore((s) => s.mergeItemsIntoCache);
   const setRoute = useAppStore((s) => s.setRoute);
   const searchQuery = useAppStore((s) => s.searchQuery);
+  const keyCardPath = useAppStore((s) => s.keyCardPath);
   const tagFilters = useAppStore((s) => s.tagFilters);
   const tagMatchMode = useAppStore((s) => s.tagMatchMode);
   const toggleTagFilter = useAppStore((s) => s.toggleTagFilter);
@@ -53,7 +60,6 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const setSelectedItemIds = useAppStore((s) => s.setSelectedItemIds);
   const rightLens = useAppStore((s) => s.rightLens);
   const setRightLens = useAppStore((s) => s.setRightLens);
-  const getSearchEngine = useAppStore((s) => s.getSearchEngine);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const sendToDragTray = useAppStore((s) => s.sendToDragTray);
   const addToast = useAppStore((s) => s.addToast);
@@ -69,6 +75,17 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const [paletteTargetIds, setPaletteTargetIds] = useState<string[] | null>(null);
   const [bulkTagIds, setBulkTagIds] = useState<string[] | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  const [loadedItems, setLoadedItems] = useState<ContentItem[]>([]);
+  const [totalMatched, setTotalMatched] = useState(0);
+  const [channelTotal, setChannelTotal] = useState<number>(storeChannelStats[channelId]?.itemCount ?? 0);
+  const [hasMore, setHasMore] = useState(false);
+  const [matchedIds, setMatchedIds] = useState<string[]>([]);
+  const [facets, setFacets] = useState<QueryFacetGroup[]>([]);
+  const [keyCardStats, setKeyCardStats] = useState<KeyCardStatBucket[] | undefined>(undefined);
+  const [queryLoading, setQueryLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const querySeqRef = useRef(0);
 
   const channel = catalog.channels[channelId];
 
@@ -90,11 +107,17 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const setSearchScopeChannelId = useAppStore((s) => s.setSearchScopeChannelId);
   const isCrossChannelSearch = Boolean(searchQuery.trim()) && searchScopeChannelId === null;
 
-  const filteredItems = useMemo(() => {
-    if (!channel) return [];
-    return getSearchEngine().search({
-      query: searchQuery,
+  const activeKeyCardKey = useMemo(() => {
+    if (!channel?.keyCardConfig?.enabled) return null;
+    const keys = Array.isArray(channel.keyCardConfig.keys) ? channel.keyCardConfig.keys : [];
+    const used = new Set(keyCardPath.map((k) => k.key));
+    return keys.find((k) => !used.has(k)) ?? null;
+  }, [channel, keyCardPath]);
+
+  const buildQueryPayload = useCallback(
+    (offset: number, firstPage: boolean) => ({
       channelId: isCrossChannelSearch ? null : channelId,
+      query: searchQuery,
       tagFilters,
       tagMatchMode,
       onlyFlagged,
@@ -103,34 +126,82 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
       onlyNeedsClassification,
       sortBy,
       sortDir,
-    });
-  }, [
-    channel,
-    channelId,
-    isCrossChannelSearch,
-    catalog,
-    searchQuery,
-    tagFilters,
-    tagMatchMode,
-    onlyFlagged,
-    onlyBroken,
-    onlyNeedsThumb,
-    onlyNeedsClassification,
-    sortBy,
-    sortDir,
-    getSearchEngine,
-  ]);
-
-  const channelAllItems = useMemo(
-    () => Object.values(catalog.items).filter((i) => i.channelId === channelId),
-    [catalog.items, channelId]
+      offset,
+      limit: PAGE_LIMIT,
+      includeFacets: firstPage,
+      includeKeyCards: firstPage && Boolean(activeKeyCardKey),
+      keyCardKey: activeKeyCardKey,
+      includeMatchedIds: firstPage,
+    }),
+    [
+      isCrossChannelSearch,
+      channelId,
+      searchQuery,
+      tagFilters,
+      tagMatchMode,
+      onlyFlagged,
+      onlyBroken,
+      onlyNeedsThumb,
+      onlyNeedsClassification,
+      sortBy,
+      sortDir,
+      activeKeyCardKey,
+    ]
   );
 
-  const facets = useMemo(() => {
-    if (!channel) return [];
-    const basePool = filteredItems.length > 0 ? filteredItems : channelAllItems;
-    return collectChannelFacets(basePool, channel.tagOrder, channel.hiddenTagKeys);
-  }, [channel, filteredItems, channelAllItems]);
+  useEffect(() => {
+    if (!channel) return;
+    const seq = ++querySeqRef.current;
+    setQueryLoading(true);
+    const delay = searchQuery.trim() ? 140 : 0;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.queryItems(buildQueryPayload(0, true));
+        if (seq !== querySeqRef.current) return;
+        mergeItemsIntoCache(res.items, res.comments);
+        setLoadedItems(res.items);
+        setTotalMatched(res.totalMatched);
+        setChannelTotal(res.channelTotal);
+        setHasMore(res.hasMore);
+        setMatchedIds(res.matchedIds ?? res.items.map((i) => i.id));
+        if (res.facets) setFacets(res.facets);
+        setKeyCardStats(res.keyCardStats);
+      } catch {
+        // ignore transient error
+      } finally {
+        if (seq === querySeqRef.current) setQueryLoading(false);
+      }
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [channel, catalogVersion, buildQueryPayload, searchQuery, mergeItemsIntoCache]);
+
+  const loadMore = useCallback(async () => {
+    if (!channel || !hasMore || loadingMore) return;
+    const seq = querySeqRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await api.queryItems(buildQueryPayload(loadedItems.length, false));
+      if (seq !== querySeqRef.current) return;
+      mergeItemsIntoCache(res.items, res.comments);
+      setLoadedItems((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const appended = res.items.filter((it) => !seen.has(it.id));
+        return [...prev, ...appended];
+      });
+      setTotalMatched(res.totalMatched);
+      setHasMore(res.hasMore);
+    } catch {
+      // ignore
+    } finally {
+      if (seq === querySeqRef.current) setLoadingMore(false);
+    }
+  }, [channel, hasMore, loadingMore, buildQueryPayload, loadedItems.length, mergeItemsIntoCache]);
+
+  // Overlay latest cached item mutations (e.g. PDF thumb updates, flag/tag edits) onto queried page items
+  const filteredItems = useMemo(
+    () => loadedItems.map((it) => catalog.items[it.id] ?? it),
+    [loadedItems, catalog.items]
+  );
 
   if (!channel) {
     return (
@@ -166,7 +237,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
           </button>
           <div>
             <h1 className="page-title">
-              {isCrossChannelSearch ? `Cross-Channel Search (${filteredItems.length})` : channel.title}
+              {isCrossChannelSearch ? `Cross-Channel Search (${totalMatched})` : channel.title}
             </h1>
             <p className="page-subtitle">
               {isCrossChannelSearch ? (
@@ -182,7 +253,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
                 </>
               ) : (
                 <>
-                  {filteredItems.length} of {channelAllItems.length} asset(s)
+                  {totalMatched} of {channelTotal} asset(s)
                   {channel.description ? ` · ${channel.description}` : ''}
                 </>
               )}
@@ -223,7 +294,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
       </div>
 
       {/* Dynamic 16:9 Key Cards Drill-Down */}
-      <KeyCardsSection channel={channel} scopedItems={filteredItems} />
+      <KeyCardsSection channel={channel} scopedItems={filteredItems} keyCardStats={keyCardStats} />
 
       {/* Faceted Filter Bar + View Controls */}
       <div className="facets-bar">
@@ -462,9 +533,9 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
           <strong>{selectedItemIds.length} selected</strong>
           <button
             className="btn btn-sm"
-            onClick={() => setSelectedItemIds(filteredItems.map((i) => i.id))}
+            onClick={() => setSelectedItemIds(matchedIds.length > 0 ? matchedIds : filteredItems.map((i) => i.id))}
           >
-            Select All ({filteredItems.length})
+            Select All ({totalMatched})
           </button>
           <button
             className="btn btn-sm"
@@ -570,76 +641,52 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
         </div>
       )}
 
-      {/* Main Grid or List */}
-      {filteredItems.length === 0 ? (
+      {/* Main Virtualized Grid or List */}
+      {queryLoading && filteredItems.length === 0 ? (
+        <div className="empty-state">Loading assets...</div>
+      ) : filteredItems.length === 0 ? (
         <div className="empty-state">
           <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>
-            {channelAllItems.length === 0 ? 'Channel is Empty' : 'No Matching Assets'}
+            {channelTotal === 0 ? 'Channel is Empty' : 'No Matching Assets'}
           </div>
           <p style={{ margin: '0 0 14px' }}>
-            {channelAllItems.length === 0
+            {channelTotal === 0
               ? 'Click "Index Folder" to scan a local or network library folder in place.'
               : 'Try clearing some active tag filters or changing your search query.'}
           </p>
-          {channelAllItems.length === 0 && !status?.readOnly && (
+          {channelTotal === 0 && !status?.readOnly && (
             <button className="btn btn-primary" onClick={() => setShowIndexModal(true)}>
               <FolderPlus size={14} /> Index Folder Now
             </button>
           )}
         </div>
-      ) : gridZoom === 1 ? (
-        <div className="content-list">
-          {filteredItems.map((item) => (
-            <ContentCard
-              key={item.id}
-              item={item}
-              channelTitle={isCrossChannelSearch ? catalog.channels[item.channelId]?.title : undefined}
-              compactList
-              selected={selectedItemIds.includes(item.id)}
-              onSelect={(e) =>
-                selectItem(item.id, e.ctrlKey || e.metaKey, e.shiftKey ? filteredItems : undefined)
-              }
-              onDoubleClick={() => {
-                selectItem(item.id);
-                if (item.itemType === 'url' && !item.thumbnailId) {
-                  window.open(item.filePath, '_blank', 'noopener');
-                } else {
-                  openLightbox(item.id);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setContextMenu({ x: e.clientX, y: e.clientY, item });
-              }}
-            />
-          ))}
-        </div>
       ) : (
-        <div className={`content-grid zoom-${gridZoom}`}>
-          {filteredItems.map((item) => (
-            <ContentCard
-              key={item.id}
-              item={item}
-              channelTitle={isCrossChannelSearch ? catalog.channels[item.channelId]?.title : undefined}
-              selected={selectedItemIds.includes(item.id)}
-              onSelect={(e) =>
-                selectItem(item.id, e.ctrlKey || e.metaKey, e.shiftKey ? filteredItems : undefined)
-              }
-              onDoubleClick={() => {
-                selectItem(item.id);
-                if (item.itemType === 'url' && !item.thumbnailId) {
-                  window.open(item.filePath, '_blank', 'noopener');
-                } else {
-                  openLightbox(item.id);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setContextMenu({ x: e.clientX, y: e.clientY, item });
-              }}
-            />
-          ))}
-        </div>
+        <VirtualizedContentGrid
+          items={filteredItems}
+          gridZoom={gridZoom}
+          selectedItemIds={selectedItemIds}
+          getChannelTitle={
+            isCrossChannelSearch ? (item) => catalog.channels[item.channelId]?.title : undefined
+          }
+          onSelect={(item, e) =>
+            selectItem(item.id, e.ctrlKey || e.metaKey, e.shiftKey ? filteredItems : undefined)
+          }
+          onDoubleClick={(item) => {
+            selectItem(item.id);
+            if (item.itemType === 'url' && !item.thumbnailId) {
+              window.open(item.filePath, '_blank', 'noopener');
+            } else {
+              openLightbox(item.id);
+            }
+          }}
+          onContextMenu={(item, e) => {
+            e.preventDefault();
+            setContextMenu({ x: e.clientX, y: e.clientY, item });
+          }}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadMore()}
+        />
       )}
 
       <ContextMenu

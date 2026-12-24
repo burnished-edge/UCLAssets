@@ -3,10 +3,13 @@ import { create } from 'zustand';
 import { api, withTokenQuery } from '../api/client';
 import type {
   AppConfig,
+  CatalogManifestPayload,
   CatalogOpType,
   CatalogState,
   CatalogStatus,
   Channel,
+  ChannelStats,
+  CommentItem,
   ContentItem,
   HostCapabilities,
   Palette,
@@ -31,7 +34,7 @@ export interface ToastMessage {
 }
 
 const EMPTY_CATALOG: CatalogState = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   catalogId: 'default',
   catalogName: 'UCLAssets Shared Catalog',
   channels: {},
@@ -52,6 +55,10 @@ interface AppStoreState {
   config: AppConfig | null;
   status: CatalogStatus | null;
   catalog: CatalogState;
+  channelStats: Record<string, ChannelStats>;
+  totalItemCount: number;
+  brokenItemCount: number;
+  catalogVersion: number;
   personalPalettes: Palette[];
   theme: 'dark' | 'light';
   showTooltips: boolean;
@@ -85,6 +92,14 @@ interface AppStoreState {
 
   init: () => Promise<void>;
   refreshCatalog: () => Promise<void>;
+  mergeItemsIntoCache: (items: ContentItem[], comments?: Record<string, CommentItem[]>) => void;
+  ensureItemsLoaded: (itemIds: string[]) => Promise<void>;
+  cacheItemExtractedText: (
+    itemId: string,
+    extractedText: string,
+    source?: string,
+    signature?: string
+  ) => void;
   setTheme: (theme: 'dark' | 'light') => Promise<void>;
   setShowTooltips: (show: boolean) => Promise<void>;
   toggleNavCollapsed: () => void;
@@ -121,9 +136,9 @@ interface AppStoreState {
 
 let syncStarted = false;
 
-function normalizeCatalogState(raw: CatalogState): CatalogState {
+function normalizeChannelsMap(rawChannels?: Record<string, Channel>): Record<string, Channel> {
   const channels: Record<string, Channel> = {};
-  for (const [id, ch] of Object.entries(raw?.channels ?? {})) {
+  for (const [id, ch] of Object.entries(rawChannels ?? {})) {
     if (!ch) continue;
     const rawKcc = ch.keyCardConfig as Partial<Channel['keyCardConfig']> | undefined;
     channels[id] = {
@@ -143,22 +158,31 @@ function normalizeCatalogState(raw: CatalogState): CatalogState {
       },
     };
   }
+  return channels;
+}
+
+function normalizeItem(item: ContentItem): ContentItem {
+  return {
+    ...item,
+    tags: item.tags && typeof item.tags === 'object' ? item.tags : {},
+    autoAppliedTags:
+      item.autoAppliedTags && typeof item.autoAppliedTags === 'object'
+        ? item.autoAppliedTags
+        : undefined,
+    suppressedAutoTags:
+      item.suppressedAutoTags && typeof item.suppressedAutoTags === 'object'
+        ? item.suppressedAutoTags
+        : undefined,
+    metadata: item.metadata && typeof item.metadata === 'object' ? item.metadata : {},
+  };
+}
+
+function normalizeCatalogState(raw: CatalogState): CatalogState {
+  const channels = normalizeChannelsMap(raw?.channels);
   const items: Record<string, ContentItem> = {};
   for (const [id, item] of Object.entries(raw?.items ?? {})) {
     if (!item) continue;
-    items[id] = {
-      ...item,
-      tags: item.tags && typeof item.tags === 'object' ? item.tags : {},
-      autoAppliedTags:
-        item.autoAppliedTags && typeof item.autoAppliedTags === 'object'
-          ? item.autoAppliedTags
-          : undefined,
-      suppressedAutoTags:
-        item.suppressedAutoTags && typeof item.suppressedAutoTags === 'object'
-          ? item.suppressedAutoTags
-          : undefined,
-      metadata: item.metadata && typeof item.metadata === 'object' ? item.metadata : {},
-    };
+    items[id] = normalizeItem(item);
   }
   return {
     ...raw,
@@ -173,21 +197,40 @@ function normalizeCatalogState(raw: CatalogState): CatalogState {
   };
 }
 
-export const useAppStore = create<AppStoreState>((set, get) => {
-  const applyCatalogSnapshot = (
-    rawCatalog: CatalogState,
-    status: CatalogStatus,
-    personalPalettes?: Palette[]
-  ) => {
-    const catalog = normalizeCatalogState(rawCatalog);
-    searchEngine.rebuild(catalog);
-    set((prev) => ({
-      catalog,
-      status,
-      personalPalettes: personalPalettes ?? prev.personalPalettes,
-    }));
+function computeStatsFromItems(
+  channels: Record<string, Channel>,
+  items: Record<string, ContentItem>
+): { channelStats: Record<string, ChannelStats>; totalItemCount: number; brokenItemCount: number } {
+  const stats: Record<string, ChannelStats> = {};
+  const tagKeySets: Record<string, Set<string>> = {};
+  for (const cid of Object.keys(channels)) {
+    stats[cid] = { itemCount: 0, tagKeys: [], brokenCount: 0, flaggedCount: 0 };
+    tagKeySets[cid] = new Set();
+  }
+  let totalItemCount = 0;
+  let brokenItemCount = 0;
+  for (const it of Object.values(items)) {
+    totalItemCount += 1;
+    if (it.status === 'broken_path') brokenItemCount += 1;
+    if (!stats[it.channelId]) {
+      stats[it.channelId] = { itemCount: 0, tagKeys: [], brokenCount: 0, flaggedCount: 0 };
+      tagKeySets[it.channelId] = new Set();
+    }
+    stats[it.channelId].itemCount += 1;
+    if (it.status === 'broken_path') stats[it.channelId].brokenCount += 1;
+    if (it.isFlagged) stats[it.channelId].flaggedCount += 1;
+    for (const k of Object.keys(it.tags ?? {})) tagKeySets[it.channelId].add(k);
+  }
+  for (const cid of Object.keys(stats)) {
+    stats[cid].tagKeys = Array.from(tagKeySets[cid] ?? []);
+  }
+  return { channelStats: stats, totalItemCount, brokenItemCount };
+}
 
-    enqueuePdfThumbnails(Object.values(catalog.items), status.readOnly, (itemId, thumbId) => {
+export const useAppStore = create<AppStoreState>((set, get) => {
+  const schedulePdfThumbs = (items: ContentItem[], readOnly: boolean) => {
+    if (items.length === 0) return;
+    enqueuePdfThumbnails(items, readOnly, (itemId, thumbId) => {
       set((prev) => {
         const existing = prev.catalog.items[itemId];
         if (!existing) return prev;
@@ -201,10 +244,83 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           },
         };
         const nextCatalog = { ...prev.catalog, items: nextItems };
-        searchEngine.rebuild(nextCatalog);
         return { catalog: nextCatalog };
       });
     });
+  };
+
+  const applyManifestSnapshot = (
+    manifest: CatalogManifestPayload,
+    status: CatalogStatus,
+    personalPalettes?: Palette[],
+    clearItemCache = false
+  ) => {
+    const channels = normalizeChannelsMap(manifest?.channels);
+    set((prev) => {
+      const nextItems: Record<string, ContentItem> = {};
+      if (!clearItemCache && prev.catalog.catalogId === manifest.catalogId) {
+        for (const [id, it] of Object.entries(prev.catalog.items)) {
+          if (channels[it.channelId]) nextItems[id] = it;
+        }
+      }
+      const nextComments =
+        !clearItemCache && prev.catalog.catalogId === manifest.catalogId ? prev.catalog.comments : {};
+
+      const nextCatalog: CatalogState = {
+        schemaVersion: manifest.schemaVersion ?? 2,
+        catalogId: manifest.catalogId ?? 'default',
+        catalogName: manifest.catalogName ?? status.catalogName ?? 'UCLAssets Shared Catalog',
+        channels,
+        channelGroups: manifest.channelGroups ?? {},
+        items: nextItems,
+        comments: nextComments,
+        palettes: manifest.palettes ?? {},
+        relatedCategories: Array.isArray(manifest.relatedCategories) ? manifest.relatedCategories : [],
+        relatedLinks: manifest.relatedLinks ?? {},
+        streamRules: manifest.streamRules ?? {},
+      };
+
+      const rawStats = manifest.channelStats ?? {};
+      const normalizedStats: Record<string, ChannelStats> = {};
+      for (const cid of Object.keys(channels)) {
+        const st = rawStats[cid];
+        normalizedStats[cid] = {
+          itemCount: Number(st?.itemCount ?? 0),
+          tagKeys: Array.isArray(st?.tagKeys) ? st.tagKeys : [],
+          brokenCount: Number(st?.brokenCount ?? 0),
+          flaggedCount: Number(st?.flaggedCount ?? 0),
+        };
+      }
+
+      return {
+        catalog: nextCatalog,
+        status,
+        channelStats: normalizedStats,
+        totalItemCount: Number(manifest.totalItemCount ?? 0),
+        brokenItemCount: Number(manifest.brokenItemCount ?? 0),
+        catalogVersion: prev.catalogVersion + 1,
+        personalPalettes: personalPalettes ?? prev.personalPalettes,
+      };
+    });
+  };
+
+  const applyCatalogSnapshot = (
+    rawCatalog: CatalogState,
+    status: CatalogStatus,
+    personalPalettes?: Palette[]
+  ) => {
+    const catalog = normalizeCatalogState(rawCatalog);
+    const derived = computeStatsFromItems(catalog.channels, catalog.items);
+    set((prev) => ({
+      catalog,
+      status,
+      channelStats: derived.channelStats,
+      totalItemCount: derived.totalItemCount,
+      brokenItemCount: derived.brokenItemCount,
+      catalogVersion: prev.catalogVersion + 1,
+      personalPalettes: personalPalettes ?? prev.personalPalettes,
+    }));
+    schedulePdfThumbs(Object.values(catalog.items), status.readOnly);
   };
 
   const startLiveSync = (caps: HostCapabilities) => {
@@ -255,6 +371,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     config: null,
     status: null,
     catalog: EMPTY_CATALOG,
+    channelStats: {},
+    totalItemCount: 0,
+    brokenItemCount: 0,
+    catalogVersion: 0,
     personalPalettes: [],
     theme: 'dark',
     showTooltips: true,
@@ -314,23 +434,29 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           showTooltips,
         });
 
-        try {
-          const taxRes = await api.getTaxonomy();
-          if (taxRes?.taxonomy?.querySynonyms) {
-            searchEngine.setQuerySynonyms(taxRes.taxonomy.querySynonyms);
-          }
-        } catch {
-          // Non-fatal: continue without query synonyms if unavailable
-        }
+        startLiveSync(caps);
 
-        if (cfgRes.status.connected) {
-          const catRes = await api.getCatalog();
-          applyCatalogSnapshot(catRes.catalog, catRes.status, catRes.personalPalettes);
+        if (cfgRes.status.connected || cfgRes.status.connecting) {
+          const mRes = await api.getManifest();
+          applyManifestSnapshot(mRes.manifest, mRes.status, mRes.personalPalettes, true);
+          if (!mRes.status.connected) {
+            set({ showSetupModal: true });
+          }
         } else {
           set({ showSetupModal: true });
         }
 
-        startLiveSync(caps);
+        // Load taxonomy synonyms lazily in background so startup never blocks on it
+        void api
+          .getTaxonomy()
+          .then((taxRes) => {
+            if (taxRes?.taxonomy?.querySynonyms) {
+              searchEngine.setQuerySynonyms(taxRes.taxonomy.querySynonyms);
+            }
+          })
+          .catch(() => {
+            // non-fatal
+          });
       } catch (err) {
         get().addToast(
           `Startup failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -343,11 +469,88 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     refreshCatalog: async () => {
       try {
-        const res = await api.getCatalog();
-        applyCatalogSnapshot(res.catalog, res.status, res.personalPalettes);
+        const res = await api.getManifest();
+        applyManifestSnapshot(res.manifest, res.status, res.personalPalettes, false);
       } catch {
         // ignore
       }
+    },
+
+    mergeItemsIntoCache: (items, comments) => {
+      if ((!items || items.length === 0) && (!comments || Object.keys(comments).length === 0)) {
+        return;
+      }
+      const normItems = (items ?? []).map(normalizeItem);
+      const readOnly = Boolean(get().status?.readOnly);
+      set((prev) => {
+        const nextItems = { ...prev.catalog.items };
+        for (const it of normItems) {
+          const existing = nextItems[it.id];
+          // Preserve lazily-fetched extractedText if signature matches
+          if (
+            existing?.metadata?.extractedText &&
+            !it.metadata.extractedText &&
+            existing.metadata.extractedTextSignature === it.metadata.extractedTextSignature
+          ) {
+            it.metadata = {
+              ...it.metadata,
+              extractedText: existing.metadata.extractedText,
+              hasExtractedText: true,
+            };
+          }
+          nextItems[it.id] = it;
+        }
+        const nextComments =
+          comments && Object.keys(comments).length > 0
+            ? { ...prev.catalog.comments, ...comments }
+            : prev.catalog.comments;
+        return {
+          catalog: {
+            ...prev.catalog,
+            items: nextItems,
+            comments: nextComments,
+          },
+        };
+      });
+      schedulePdfThumbs(normItems, readOnly);
+    },
+
+    ensureItemsLoaded: async (itemIds) => {
+      if (!itemIds || itemIds.length === 0) return;
+      const curItems = get().catalog.items;
+      const missing = Array.from(new Set(itemIds)).filter((id) => id && !curItems[id]);
+      if (missing.length === 0) return;
+      try {
+        const res = await api.queryItems({ itemIds: missing });
+        get().mergeItemsIntoCache(res.items, res.comments);
+      } catch {
+        // ignore transient error
+      }
+    },
+
+    cacheItemExtractedText: (itemId, extractedText, source, signature) => {
+      set((prev) => {
+        const existing = prev.catalog.items[itemId];
+        if (!existing) return prev;
+        return {
+          catalog: {
+            ...prev.catalog,
+            items: {
+              ...prev.catalog.items,
+              [itemId]: {
+                ...existing,
+                metadata: {
+                  ...existing.metadata,
+                  extractedText,
+                  hasExtractedText: Boolean(extractedText),
+                  extractedTextSource: (source || existing.metadata.extractedTextSource) as ContentItem['metadata']['extractedTextSource'],
+                  extractedTextSignature: signature || existing.metadata.extractedTextSignature,
+                },
+              },
+            },
+          },
+        };
+      });
     },
 
     setTheme: async (theme) => {
@@ -537,14 +740,121 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     dispatchOp: async (type, payload) => {
-      const res = await api.postOp(type, payload);
-      applyCatalogSnapshot(res.catalog, res.status);
+      const res = await api.postOp(type, payload, false);
+      if (res.manifest) {
+        applyManifestSnapshot(res.manifest, res.status, undefined, false);
+      } else if (res.catalog) {
+        applyCatalogSnapshot(res.catalog, res.status);
+      }
+
+      // Immediately update locally cached items/comments so Inspector & open cards reflect mutations with zero lag
+      if (type === 'ITEM_PATCH') {
+        const itemId = String(payload.itemId ?? '');
+        const patch = (payload.patch ?? {}) as Partial<ContentItem>;
+        if (itemId) {
+          set((prev) => {
+            const ex = prev.catalog.items[itemId];
+            if (!ex) return prev;
+            const mergedMeta = patch.metadata ? { ...ex.metadata, ...patch.metadata } : ex.metadata;
+            return {
+              catalog: {
+                ...prev.catalog,
+                items: {
+                  ...prev.catalog.items,
+                  [itemId]: normalizeItem({
+                    ...ex,
+                    ...patch,
+                    metadata: mergedMeta,
+                    updatedAt: new Date().toISOString(),
+                  }),
+                },
+              },
+            };
+          });
+        }
+      } else if (type === 'ITEMS_DELETE') {
+        const ids = Array.isArray(payload.itemIds) ? (payload.itemIds as string[]) : [];
+        if (ids.length > 0) {
+          set((prev) => {
+            const nextItems = { ...prev.catalog.items };
+            const nextComments = { ...prev.catalog.comments };
+            for (const id of ids) {
+              delete nextItems[id];
+              delete nextComments[id];
+            }
+            return { catalog: { ...prev.catalog, items: nextItems, comments: nextComments } };
+          });
+        }
+      } else if (type === 'TAGS_BULK_APPLY') {
+        const updates = Array.isArray(payload.updates)
+          ? (payload.updates as Array<{ itemId: string; tags: Record<string, string[]> }>)
+          : [];
+        if (updates.length > 0) {
+          set((prev) => {
+            const nextItems = { ...prev.catalog.items };
+            for (const u of updates) {
+              const ex = nextItems[u.itemId];
+              if (ex) {
+                nextItems[u.itemId] = { ...ex, tags: u.tags, updatedAt: new Date().toISOString() };
+              }
+            }
+            return { catalog: { ...prev.catalog, items: nextItems } };
+          });
+        }
+      } else if (type === 'ITEMS_UPSERT') {
+        const items = Array.isArray(payload.items) ? (payload.items as ContentItem[]) : [];
+        if (items.length > 0) {
+          get().mergeItemsIntoCache(items);
+        }
+      } else if (type === 'COMMENT_ADD') {
+        const comment = payload.comment as CommentItem | undefined;
+        if (comment?.id && comment?.itemId) {
+          set((prev) => {
+            const existingList = prev.catalog.comments[comment.itemId] ?? [];
+            if (existingList.some((c) => c.id === comment.id)) return prev;
+            return {
+              catalog: {
+                ...prev.catalog,
+                comments: {
+                  ...prev.catalog.comments,
+                  [comment.itemId]: [...existingList, comment],
+                },
+              },
+            };
+          });
+        }
+      } else if (type === 'COMMENT_DELETE') {
+        const itemId = String(payload.itemId ?? '');
+        const commentId = String(payload.commentId ?? '');
+        if (itemId && commentId) {
+          set((prev) => {
+            const existingList = prev.catalog.comments[itemId];
+            if (!existingList) return prev;
+            return {
+              catalog: {
+                ...prev.catalog,
+                comments: {
+                  ...prev.catalog.comments,
+                  [itemId]: existingList.filter((c) => c.id !== commentId),
+                },
+              },
+            };
+          });
+        }
+      }
     },
 
     connectCatalog: async (catalogPath, createIfMissing = true, catalogName) => {
       const res = await api.connectCatalog(catalogPath, createIfMissing, catalogName);
       set({ config: res.config, showSetupModal: false });
-      applyCatalogSnapshot(res.catalog, res.status, res.personalPalettes);
+      if (res.manifest) {
+        applyManifestSnapshot(res.manifest, res.status, res.personalPalettes, true);
+      } else if (res.catalog) {
+        applyCatalogSnapshot(res.catalog, res.status, res.personalPalettes);
+      } else {
+        const mRes = await api.getManifest();
+        applyManifestSnapshot(mRes.manifest, mRes.status, mRes.personalPalettes, true);
+      }
       get().addToast(`Connected to ${res.status.catalogName}`, 'success');
     },
 

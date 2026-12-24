@@ -37,7 +37,7 @@ export const LeftNavRail: React.FC = () => {
     status?.readOnly ? 'personal' : 'shared'
   );
 
-  const brokenCount = Object.values(catalog.items).filter((i) => i.status === 'broken_path').length;
+  const brokenCount = useAppStore((s) => s.brokenItemCount);
   const activeStreamCount = Object.values(catalog.streamRules).filter((r) => r.enabled).length;
   const sharedPalettes = Object.values(catalog.palettes).sort((a, b) => a.name.localeCompare(b.name));
   const sortedPersonal = [...personalPalettes].sort((a, b) => a.name.localeCompare(b.name));

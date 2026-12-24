@@ -1,4 +1,4 @@
-import type { CatalogState, ContentItem } from '../types/catalog';
+import type { CatalogState, ContentItem } from '../types/catalog.js';
 
 export type SortField = 'name' | 'modified' | 'ext' | 'version' | 'flagged';
 export type SortDirection = 'asc' | 'desc';

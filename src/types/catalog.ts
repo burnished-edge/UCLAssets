@@ -124,6 +124,7 @@ export interface ContentMetadata {
   colorMode?: string;
   formatVersion?: string;
   extractedText?: string;
+  hasExtractedText?: boolean;
   extractedTextSource?: ExtractedTextSource;
   extractedTextSignature?: string;
   needsClassification?: boolean;
@@ -261,6 +262,7 @@ export interface AppConfig {
 
 export interface CatalogStatus {
   connected: boolean;
+  connecting?: boolean;
   catalogPath: string | null;
   catalogName: string;
   readOnly: boolean;
@@ -273,6 +275,79 @@ export interface CatalogStatus {
   absoluteItems?: number;
   portableStreamRules?: number;
   absoluteStreamRules?: number;
+  storageFormat?: 'v1_snapshot' | 'v2_sharded';
+}
+
+export interface ChannelStats {
+  itemCount: number;
+  tagKeys: string[];
+  brokenCount: number;
+  flaggedCount: number;
+}
+
+export interface CatalogManifestPayload {
+  schemaVersion: number;
+  catalogId: string;
+  catalogName: string;
+  channels: Record<string, Channel>;
+  channelGroups: Record<string, ChannelGroup>;
+  palettes: Record<string, Palette>;
+  relatedCategories: RelatedCategory[];
+  relatedLinks: Record<string, RelatedLink>;
+  streamRules: Record<string, StreamRule>;
+  channelStats: Record<string, ChannelStats>;
+  totalItemCount: number;
+  brokenItemCount: number;
+}
+
+export interface QueryFacetValue {
+  value: string;
+  count: number;
+}
+
+export interface QueryFacetGroup {
+  key: string;
+  values: QueryFacetValue[];
+}
+
+export interface KeyCardStatBucket {
+  value: string;
+  count: number;
+}
+
+export interface ItemQueryRequest {
+  channelId?: string | null;
+  groupId?: string | null;
+  query?: string;
+  tagFilters?: Record<string, string[]>;
+  tagMatchMode?: Record<string, 'OR' | 'AND'>;
+  onlyFlagged?: boolean;
+  onlyBroken?: boolean;
+  onlyNeedsThumb?: boolean;
+  onlyNeedsClassification?: boolean;
+  sortBy?: 'name' | 'modified' | 'ext' | 'version' | 'flagged';
+  sortDir?: 'asc' | 'desc';
+  offset?: number;
+  limit?: number;
+  includeFacets?: boolean;
+  includeKeyCards?: boolean;
+  keyCardKey?: string | null;
+  includeMatchedIds?: boolean;
+  itemIds?: string[];
+}
+
+export interface ItemQueryResponse {
+  items: ContentItem[];
+  comments?: Record<string, CommentItem[]>;
+  totalMatched: number;
+  channelTotal: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  matchedIds?: string[];
+  facets?: QueryFacetGroup[];
+  keyCardStats?: KeyCardStatBucket[];
+  revision: number;
 }
 
 export interface HostCapabilities {

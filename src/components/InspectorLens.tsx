@@ -50,6 +50,7 @@ export const InspectorLens: React.FC = () => {
   const capabilities = useAppStore((s) => s.capabilities);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
+  const cacheItemExtractedText = useAppStore((s) => s.cacheItemExtractedText);
   const sendToDragTray = useAppStore((s) => s.sendToDragTray);
   const openLightbox = useAppStore((s) => s.openLightbox);
   const addToast = useAppStore((s) => s.addToast);
@@ -58,9 +59,44 @@ export const InspectorLens: React.FC = () => {
   const [newTagVal, setNewTagVal] = useState('');
   const [commentText, setCommentText] = useState('');
   const [showExtractedText, setShowExtractedText] = useState(false);
+  const [loadingExtractedText, setLoadingExtractedText] = useState(false);
 
   const item = focusedItemId ? catalog.items[focusedItemId] : null;
   const uploadFnRef = useRef<(dataUrl: string) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    setShowExtractedText(false);
+    setLoadingExtractedText(false);
+  }, [focusedItemId]);
+
+  useEffect(() => {
+    if (!showExtractedText || !item) return;
+    if (item.metadata.extractedText) return;
+    if (!item.metadata.hasExtractedText && !item.metadata.extractedTextSource) return;
+    let cancelled = false;
+    setLoadingExtractedText(true);
+    void api
+      .getItemExtractedText(item.id)
+      .then((res) => {
+        if (!cancelled && res) {
+          cacheItemExtractedText(
+            item.id,
+            res.extractedText ?? '',
+            res.extractedTextSource,
+            res.extractedTextSignature
+          );
+        }
+      })
+      .catch(() => {
+        // ignore transient error
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingExtractedText(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showExtractedText, item, cacheItemExtractedText]);
 
   const uploadImageDataUrl = async (dataUrl: string) => {
     if (!item || status?.readOnly) return;
@@ -427,7 +463,7 @@ export const InspectorLens: React.FC = () => {
       </div>
 
       {/* Collapsible Extracted Search Text */}
-      {item.metadata.extractedText && (
+      {(item.metadata.extractedText || item.metadata.hasExtractedText || item.metadata.extractedTextSource) && (
         <div className="lens-section">
           <button
             type="button"
@@ -474,7 +510,9 @@ export const InspectorLens: React.FC = () => {
                 color: 'var(--text-secondary)',
               }}
             >
-              {item.metadata.extractedText}
+              {loadingExtractedText
+                ? 'Loading extracted text...'
+                : item.metadata.extractedText || '(No extracted text saved)'}
             </pre>
           )}
         </div>

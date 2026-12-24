@@ -110,7 +110,8 @@ describe('Serverless Shared CatalogStore: Multi-User Sync, Compaction & Read-Onl
 
     const comp = storeA.compact(true);
     expect(comp.compacted).toBe(true);
-    expect(fs.existsSync(path.join(sharedCat, 'snapshot.json'))).toBe(true);
+    expect(fs.existsSync(path.join(sharedCat, 'manifest.json'))).toBe(true);
+    expect(fs.existsSync(path.join(sharedCat, 'channels', 'ch-1.json'))).toBe(true);
 
     // Test backup export and import
     const backup = storeA.exportBackup();

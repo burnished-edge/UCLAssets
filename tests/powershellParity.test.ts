@@ -47,6 +47,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
       '/api/config/test-path',
       '/api/config/catalog',
       '/api/catalog',
+      '/api/catalog/manifest',
+      '/api/items/query',
       '/api/sync/status',
       '/api/ops',
       '/api/personal-palettes',
@@ -103,6 +105,8 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(startPs1).toContain('ParallelWorker.ps1');
     expect(startPs1).toContain('Close-WorkerPool');
     expect(startPs1).toContain('AecTaxonomy.ps1');
+    expect(startPs1).toContain('CatalogQuery.ps1');
+    expect(startPs1).toContain('-DeferConnect $true');
 
     const parallelPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'ParallelWorker.ps1'), 'utf8');
     expect(parallelPs1).toContain('CreateRunspacePool');
@@ -120,6 +124,7 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(pathPort).toContain('ConvertTo-PortablePath');
     expect(pathPort).toContain('Resolve-PortablePath');
     expect(pathPort).toContain('ConvertTo-HydratedState');
+    expect(pathPort).toContain('ConvertTo-HydratedItem');
     expect(pathPort).toContain('ConvertTo-HydratedOp');
     expect(pathPort).toContain('Copy-ShallowDict');
     expect(pathPort).toContain('Copy-DeepCatalogValue');
@@ -133,6 +138,19 @@ describe('Windows Zero-.exe PowerShell 5.1 Compatibility & API Parity', () => {
     expect(catalogStorePs1).toContain('PreloadedOps');
     expect(catalogStorePs1).toContain('SkipAutoCompact');
     expect(catalogStorePs1).toContain('Write-ContentAddressedBytes');
+    expect(catalogStorePs1).toContain('Ensure-CatalogConnected');
+    expect(catalogStorePs1).toContain('Get-CatalogManifest');
+    expect(catalogStorePs1).toContain('Ensure-ChannelLoaded');
+    expect(catalogStorePs1).toContain('Ensure-SearchTextLoaded');
+    expect(catalogStorePs1).toContain('Read-CachedShardJson');
+    expect(catalogStorePs1).toContain('Get-ItemExtractedText');
+    expect(catalogStorePs1).toContain('manifest.json');
+    expect(catalogStorePs1).toContain('search-text');
+
+    const catalogQueryPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'CatalogQuery.ps1'), 'utf8');
+    expect(catalogQueryPs1).toContain('Invoke-QueryCatalogItems');
+    expect(catalogQueryPs1).toContain('Get-ChannelFacetsFromItems');
+    expect(catalogQueryPs1).toContain('Get-ItemSearchHaystack');
 
     const aecParsers = fs.readFileSync(path.join(ROOT, 'windows', 'lib', 'AecParsers.ps1'), 'utf8');
     expect(aecParsers).toContain('Array]::IndexOf');

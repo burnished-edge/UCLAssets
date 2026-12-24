@@ -212,6 +212,7 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
         sendJson(res, 200, {
           config: ctx.store.getConfig(),
           status,
+          manifest: ctx.store.getManifest(),
           catalog: ctx.store.getState(),
           personalPalettes: ctx.store.getPersonalPalettes(),
         });
@@ -226,6 +227,22 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           config: ctx.store.getConfig(),
           status: ctx.store.getStatus(),
         });
+        return;
+      }
+
+      if (pathname === '/api/catalog/manifest' && method === 'GET') {
+        ctx.store.sync();
+        sendJson(res, 200, {
+          status: ctx.store.getStatus(),
+          manifest: ctx.store.getManifest(),
+          personalPalettes: ctx.store.getPersonalPalettes(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/items/query' && method === 'POST') {
+        const body = await readJsonBody<import('../../src/types/catalog.js').ItemQueryRequest>(req);
+        sendJson(res, 200, ctx.store.queryItems(body));
         return;
       }
 
@@ -266,16 +283,22 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
       }
 
       if (pathname === '/api/ops' && method === 'POST') {
-        const body = await readJsonBody<{ type: CatalogOpType; payload: Record<string, unknown> }>(req);
+        const body = await readJsonBody<{
+          type: CatalogOpType;
+          payload: Record<string, unknown>;
+          returnCatalog?: boolean;
+        }>(req);
         const op = ctx.store.appendOp(body.type, body.payload);
         if (body.type === 'STREAM_RULE_UPSERT' || body.type === 'STREAM_RULE_DELETE' || body.type === 'CHANNEL_DELETE') {
           ctx.streamWatcher.refreshWatchers();
         }
+        const wantCatalog = body.returnCatalog !== false;
         sendJson(res, 200, {
           ok: true,
           op,
           status: ctx.store.getStatus(),
-          catalog: ctx.store.getState(),
+          manifest: ctx.store.getManifest(),
+          ...(wantCatalog ? { catalog: ctx.store.getState() } : {}),
         });
         return;
       }
@@ -642,6 +665,7 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
         sendJson(res, 200, {
           ok: true,
           status: ctx.store.getStatus(),
+          manifest: ctx.store.getManifest(),
           catalog: ctx.store.getState(),
           personalPalettes: ctx.store.getPersonalPalettes(),
         });
@@ -984,6 +1008,8 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           forceReparse?: boolean;
         }>(req);
         ctx.store.sync();
+        ctx.store.ensureChannelLoaded(channelId);
+        ctx.store.ensureSearchTextLoaded(channelId);
         const state = ctx.store.getState();
         const channel = state.channels[channelId];
         if (!channel) {
@@ -1004,7 +1030,12 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
           const dirName = path.basename(path.dirname(item.filePath));
           const folderSegments = item.tags.Folder?.length ? item.tags.Folder : (dirName ? [dirName] : []);
 
-          let freshMeta = { ...item.metadata };
+          const cachedText = ctx.store.getItemExtractedText(item.id);
+          const existingMeta = {
+            ...item.metadata,
+            ...(cachedText?.extractedText ? { extractedText: cachedText.extractedText } : {}),
+          };
+          let freshMeta = { ...existingMeta };
           let freshAutoTags: Record<string, string[]> = {};
 
           if (fs.existsSync(item.filePath)) {
@@ -1012,11 +1043,11 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
               profile,
               taxonomy,
               folderSegments,
-              existingMeta: item.metadata,
+              existingMeta,
               runOcr: Boolean(body.runOcr),
               skipThumbnail: true,
             });
-            freshMeta = { ...item.metadata, ...extracted.metadata };
+            freshMeta = { ...existingMeta, ...extracted.metadata };
             freshAutoTags = extracted.autoTags;
           } else {
             const taxOut = computeTaxonomyAutoTags({
@@ -1090,6 +1121,17 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
       }
 
       const extractedTextMatch = pathname.match(/^\/api\/items\/([^/]+)\/extracted-text$/);
+      if (extractedTextMatch && method === 'GET') {
+        ctx.store.sync();
+        const itemId = decodeURIComponent(extractedTextMatch[1]);
+        const result = ctx.store.getItemExtractedText(itemId);
+        if (!result) {
+          sendJson(res, 404, { error: `Item not found: ${itemId}` });
+          return;
+        }
+        sendJson(res, 200, result);
+        return;
+      }
       if (extractedTextMatch && method === 'POST') {
         if (ctx.store.getStatus().readOnly) {
           throw new ReadOnlyCatalogError('Catalog is read-only; cannot save extracted text.');

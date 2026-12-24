@@ -199,9 +199,9 @@ export const IndexFolderModal: React.FC<{
 
         if (!mountedRef.current) return;
 
-        // Refresh catalog ONCE after all batches complete (eliminates O(N^2) serialization & search rebuilds)
+        // Fold new ops into sharded v2 snapshots & refresh manifest ONCE after all batches complete
         if (totalAdded > 0 || totalUpdated > 0) {
-          if (lastOpCount > 40) {
+          if (lastOpCount > 0 || totalAdded + totalUpdated >= 10) {
             try {
               await api.compact(false);
             } catch {

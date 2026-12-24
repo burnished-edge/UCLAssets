@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   FileDown,
@@ -16,6 +16,7 @@ export const PaletteView: React.FC<{
 }> = ({ paletteId, scope }) => {
   const catalog = useAppStore((s) => s.catalog);
   const status = useAppStore((s) => s.status);
+  const ensureItemsLoaded = useAppStore((s) => s.ensureItemsLoaded);
   const personalPalettes = useAppStore((s) => s.personalPalettes);
   const savePersonalPalettes = useAppStore((s) => s.savePersonalPalettes);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
@@ -35,6 +36,12 @@ export const PaletteView: React.FC<{
     scope === 'personal'
       ? personalPalettes.find((p) => p.id === paletteId)
       : catalog.palettes[paletteId];
+
+  useEffect(() => {
+    if (palette && palette.itemIds.length > 0) {
+      void ensureItemsLoaded(palette.itemIds);
+    }
+  }, [palette, ensureItemsLoaded]);
 
   const items = useMemo(() => {
     if (!palette) return [];

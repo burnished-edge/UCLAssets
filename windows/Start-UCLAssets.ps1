@@ -138,6 +138,7 @@ try {
     . (Join-Path $ScriptDir 'lib\PathPortability.ps1')
     . (Join-Path $ScriptDir 'lib\CatalogStore.ps1')
     . (Join-Path $ScriptDir 'lib\AecTaxonomy.ps1')
+    . (Join-Path $ScriptDir 'lib\CatalogQuery.ps1')
     . (Join-Path $ScriptDir 'lib\AecParsers.ps1')
     . (Join-Path $ScriptDir 'lib\PatAndFormats.ps1')
     . (Join-Path $ScriptDir 'lib\IndexerAndStream.ps1')
@@ -214,7 +215,8 @@ try {
         }
     }
 
-    $ctx = New-CatalogStoreContext -AppRoot $AppRoot
+    $bootSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $ctx = New-CatalogStoreContext -AppRoot $AppRoot -DeferConnect $true
     $ctx['ScriptDir'] = $ScriptDir
     $token = [Guid]::NewGuid().ToString('N')
 
@@ -223,7 +225,7 @@ try {
     $listener.Start()
     $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
     $appUrl = "http://127.0.0.1:$port/?token=$token"
-    Write-StartupLog "HTTP server listening on http://127.0.0.1:$port/"
+    Write-StartupLog "HTTP server listening on http://127.0.0.1:$port/ (boot=$($bootSw.ElapsedMilliseconds)ms)"
 
     try {
         Write-AtomicUtf8Text $RunningLockFile (ConvertTo-SafeJson @{

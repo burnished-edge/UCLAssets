@@ -1,10 +1,13 @@
 import type {
   AppConfig,
+  CatalogManifestPayload,
   CatalogOpType,
   CatalogState,
   CatalogStatus,
   DiscoverResult,
   HostCapabilities,
+  ItemQueryRequest,
+  ItemQueryResponse,
   Palette,
   PathReplacePreviewRow,
   ScanOptions,
@@ -95,22 +98,46 @@ export const api = {
     apiRequest<{
       config: AppConfig;
       status: CatalogStatus;
-      catalog: CatalogState;
+      catalog?: CatalogState;
+      manifest?: CatalogManifestPayload;
       personalPalettes: Palette[];
     }>('/api/config/catalog', {
       method: 'POST',
       body: JSON.stringify({ path, createIfMissing, catalogName }),
     }),
+  getManifest: () =>
+    apiRequest<{
+      status: CatalogStatus;
+      manifest: CatalogManifestPayload;
+      personalPalettes: Palette[];
+    }>('/api/catalog/manifest'),
+  queryItems: (req: ItemQueryRequest) =>
+    apiRequest<ItemQueryResponse>('/api/items/query', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+  getItemExtractedText: (itemId: string) =>
+    apiRequest<{
+      itemId: string;
+      extractedText: string;
+      extractedTextSource?: string;
+      extractedTextSignature?: string;
+    }>(`/api/items/${encodeURIComponent(itemId)}/extracted-text`),
   getCatalog: () =>
     apiRequest<{ status: CatalogStatus; catalog: CatalogState; personalPalettes: Palette[] }>(
       '/api/catalog'
     ),
   syncStatus: (since: number) =>
     apiRequest<CatalogStatus & { changed: boolean; dragTrayCount?: number }>(`/api/sync/status?since=${since}`),
-  postOp: (type: CatalogOpType, payload: Record<string, unknown>) =>
-    apiRequest<{ ok: boolean; status: CatalogStatus; catalog: CatalogState }>('/api/ops', {
+  postOp: (type: CatalogOpType, payload: Record<string, unknown>, returnCatalog = false) =>
+    apiRequest<{
+      ok: boolean;
+      status: CatalogStatus;
+      manifest?: CatalogManifestPayload;
+      catalog?: CatalogState;
+    }>('/api/ops', {
       method: 'POST',
-      body: JSON.stringify({ type, payload }),
+      body: JSON.stringify({ type, payload, returnCatalog }),
     }),
   savePersonalPalettes: (palettes: Palette[]) =>
     apiRequest<{ palettes: Palette[] }>('/api/personal-palettes', {

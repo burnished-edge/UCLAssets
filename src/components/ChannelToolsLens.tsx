@@ -67,6 +67,9 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
   const capabilities = useAppStore((s) => s.capabilities);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const refreshCatalog = useAppStore((s) => s.refreshCatalog);
+  const mergeItemsIntoCache = useAppStore((s) => s.mergeItemsIntoCache);
+  const storeChannelStats = useAppStore((s) => s.channelStats);
+  const catalogVersion = useAppStore((s) => s.catalogVersion);
   const addToast = useAppStore((s) => s.addToast);
 
   const [tab, setTab] = useState<ToolSubTab>('auto-tag');
@@ -96,8 +99,25 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
     [catalog.items, channelId]
   );
 
+  React.useEffect(() => {
+    const expected = storeChannelStats[channelId]?.itemCount ?? 0;
+    if (expected === 0 || channelItems.length >= expected) return;
+    let cancelled = false;
+    void api
+      .queryItems({ channelId, offset: 0, limit: 50000 })
+      .then((res) => {
+        if (!cancelled) mergeItemsIntoCache(res.items, res.comments);
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [channelId, catalogVersion, storeChannelStats, channelItems.length, mergeItemsIntoCache]);
+
   const allTagKeys = useMemo(() => {
-    const keys = new Set<string>();
+    const keys = new Set<string>(storeChannelStats[channelId]?.tagKeys ?? []);
     for (const item of channelItems) {
       for (const k of Object.keys(item.tags)) keys.add(k);
     }

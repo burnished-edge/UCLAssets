@@ -318,41 +318,79 @@ function Copy-DeepCatalogValue {
     return $Value
 }
 
+function ConvertTo-HydratedItem {
+    param(
+        $RawItem,
+        [string]$CatalogPath
+    )
+    if (-not ($RawItem -is [System.Collections.IDictionary])) { return $RawItem }
+    $it = Copy-ShallowDict $RawItem
+    if ($it['metadata'] -is [System.Collections.IDictionary]) {
+        $it['metadata'] = Copy-ShallowDict $it['metadata']
+    }
+    if ([string]::IsNullOrWhiteSpace($CatalogPath) -or [string]$it['itemType'] -ne 'file') {
+        return $it
+    }
+    if ($it['filePath'] -and (Test-IsPortableToken ([string]$it['filePath']))) {
+        $it['filePath'] = Resolve-PortablePath -StoredPath ([string]$it['filePath']) -CatalogPath $CatalogPath
+    }
+    if ($it['metadata'] -is [System.Collections.IDictionary]) {
+        if ($it['metadata']['sidecarPath'] -and (Test-IsPortableToken ([string]$it['metadata']['sidecarPath']))) {
+            $it['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPath']) -CatalogPath $CatalogPath
+        }
+        if ($it['metadata']['sidecarPdfPath'] -and (Test-IsPortableToken ([string]$it['metadata']['sidecarPdfPath']))) {
+            $it['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
+        }
+    }
+    return $it
+}
+
 function ConvertTo-HydratedState {
     param(
         $RawState,
         [string]$CatalogPath
     )
-    # In-memory deep clone so RawState remains strictly un-hydrated on disk (much faster than JSON round-trip)
-    $cloned = Copy-DeepCatalogValue $RawState
-    if ([string]::IsNullOrWhiteSpace($CatalogPath)) { return $cloned }
+    if (-not ($RawState -is [System.Collections.IDictionary])) { return $RawState }
+    # Structural-sharing hydration: shallow-clone only containers & file items/rules so RawState stays un-hydrated without walking every nested tag/comment array
+    $cloned = Copy-ShallowDict $RawState
 
-    if ($cloned['items'] -is [System.Collections.IDictionary]) {
-        foreach ($it in $cloned['items'].psbase.Values) {
-            if (-not ($it -is [System.Collections.IDictionary])) { continue }
-            if ([string]$it['itemType'] -ne 'file') { continue }
-            if ($it['filePath']) {
-                $it['filePath'] = Resolve-PortablePath -StoredPath ([string]$it['filePath']) -CatalogPath $CatalogPath
-            }
-            if ($it['metadata'] -is [System.Collections.IDictionary]) {
-                if ($it['metadata']['sidecarPath']) {
-                    $it['metadata']['sidecarPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPath']) -CatalogPath $CatalogPath
-                }
-                if ($it['metadata']['sidecarPdfPath']) {
-                    $it['metadata']['sidecarPdfPath'] = Resolve-PortablePath -StoredPath ([string]$it['metadata']['sidecarPdfPath']) -CatalogPath $CatalogPath
-                }
-            }
-        }
+    if ($RawState['channels'] -is [System.Collections.IDictionary]) {
+        $chMap = @{}
+        foreach ($ck in $RawState['channels'].psbase.Keys) { $chMap[$ck] = Copy-ShallowDict $RawState['channels'][$ck] }
+        $cloned['channels'] = $chMap
+    }
+    if ($RawState['channelGroups'] -is [System.Collections.IDictionary]) {
+        $cloned['channelGroups'] = Copy-ShallowDict $RawState['channelGroups']
+    }
+    if ($RawState['palettes'] -is [System.Collections.IDictionary]) {
+        $cloned['palettes'] = Copy-ShallowDict $RawState['palettes']
+    }
+    if ($RawState['relatedLinks'] -is [System.Collections.IDictionary]) {
+        $cloned['relatedLinks'] = Copy-ShallowDict $RawState['relatedLinks']
+    }
+    if ($RawState['comments'] -is [System.Collections.IDictionary]) {
+        $cloned['comments'] = Copy-ShallowDict $RawState['comments']
     }
 
-    if ($cloned['streamRules'] -is [System.Collections.IDictionary]) {
-        foreach ($rule in $cloned['streamRules'].psbase.Values) {
-            if (-not ($rule -is [System.Collections.IDictionary])) { continue }
-            if ($rule['rootPath']) {
-                $rule['rootPath'] = Resolve-PortablePath -StoredPath ([string]$rule['rootPath']) -CatalogPath $CatalogPath
-            }
+    $itemsOut = @{}
+    if ($RawState['items'] -is [System.Collections.IDictionary]) {
+        foreach ($ik in $RawState['items'].psbase.Keys) {
+            $itemsOut[$ik] = ConvertTo-HydratedItem -RawItem $RawState['items'][$ik] -CatalogPath $CatalogPath
         }
     }
+    $cloned['items'] = $itemsOut
+
+    $rulesOut = @{}
+    if ($RawState['streamRules'] -is [System.Collections.IDictionary]) {
+        foreach ($rk in $RawState['streamRules'].psbase.Keys) {
+            $rCopy = Copy-ShallowDict $RawState['streamRules'][$rk]
+            if (-not [string]::IsNullOrWhiteSpace($CatalogPath) -and $rCopy['rootPath'] -and (Test-IsPortableToken ([string]$rCopy['rootPath']))) {
+                $rCopy['rootPath'] = Resolve-PortablePath -StoredPath ([string]$rCopy['rootPath']) -CatalogPath $CatalogPath
+            }
+            $rulesOut[$rk] = $rCopy
+        }
+    }
+    $cloned['streamRules'] = $rulesOut
 
     return $cloned
 }

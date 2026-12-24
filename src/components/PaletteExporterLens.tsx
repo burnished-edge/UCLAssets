@@ -8,6 +8,7 @@ import { exportPaletteToPdf } from '../utils/palettePdfExporter';
 export const PaletteExporterLens: React.FC = () => {
   const route = useAppStore((s) => s.route);
   const catalog = useAppStore((s) => s.catalog);
+  const ensureItemsLoaded = useAppStore((s) => s.ensureItemsLoaded);
   const personalPalettes = useAppStore((s) => s.personalPalettes);
   const addToast = useAppStore((s) => s.addToast);
 
@@ -17,6 +18,12 @@ export const PaletteExporterLens: React.FC = () => {
         ? personalPalettes.find((p) => p.id === route.paletteId)
         : catalog.palettes[route.paletteId]
       : undefined;
+
+  useEffect(() => {
+    if (palette && palette.itemIds.length > 0) {
+      void ensureItemsLoaded(palette.itemIds);
+    }
+  }, [palette, ensureItemsLoaded]);
 
   const items = useMemo(() => {
     if (!palette) return [];

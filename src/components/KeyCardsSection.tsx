@@ -2,11 +2,12 @@ import React, { useMemo } from 'react';
 import { Eye, EyeOff, Grid, LayoutList } from 'lucide-react';
 import { withTokenQuery } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
-import type { Channel, ContentItem } from '../types/catalog';
+import type { Channel, ContentItem, KeyCardStatBucket } from '../types/catalog';
 
 interface KeyCardsSectionProps {
   channel: Channel;
   scopedItems: ContentItem[];
+  keyCardStats?: KeyCardStatBucket[];
 }
 
 const DEFAULT_KC_PALETTE = [
@@ -18,7 +19,11 @@ const DEFAULT_KC_PALETTE = [
   '#2F855A',
 ];
 
-export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({ channel, scopedItems }) => {
+export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({
+  channel,
+  scopedItems,
+  keyCardStats,
+}) => {
   const keyCardPath = useAppStore((s) => s.keyCardPath);
   const pushKeyCardFilter = useAppStore((s) => s.pushKeyCardFilter);
   const dispatchOp = useAppStore((s) => s.dispatchOp);
@@ -41,6 +46,11 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({ channel, scope
 
   const valueCards = useMemo(() => {
     if (!cfg.enabled || !activeKey) return [];
+    if (Array.isArray(keyCardStats)) {
+      return [...keyCardStats].sort((a, b) =>
+        a.value.localeCompare(b.value, undefined, { numeric: true })
+      );
+    }
     const counts = new Map<string, number>();
     for (const item of scopedItems) {
       const vals = item.tags?.[activeKey] ?? [];
@@ -51,7 +61,7 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({ channel, scope
     return Array.from(counts.entries())
       .map(([value, count]) => ({ value, count }))
       .sort((a, b) => a.value.localeCompare(b.value, undefined, { numeric: true }));
-  }, [cfg.enabled, activeKey, scopedItems]);
+  }, [cfg.enabled, activeKey, scopedItems, keyCardStats]);
 
   if (cfg.keys.length === 0) return null;
 

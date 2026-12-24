@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen, FolderPlus, Layers, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { api, withTokenQuery } from '../api/client';
 import { getSortedChannels, useAppStore } from '../store/useAppStore';
-import type { Channel } from '../types/catalog';
-import { ContentCard } from './ContentCard';
+import type { Channel, ContentItem } from '../types/catalog';
+import { VirtualizedContentGrid } from './VirtualizedContentGrid';
 
 const CHANNEL_COLORS = [
   '#2774AE',
@@ -19,6 +19,10 @@ const CHANNEL_COLORS = [
 export const HomeChannelsView: React.FC = () => {
   const catalog = useAppStore((s) => s.catalog);
   const status = useAppStore((s) => s.status);
+  const storeChannelStats = useAppStore((s) => s.channelStats);
+  const totalItemCount = useAppStore((s) => s.totalItemCount);
+  const catalogVersion = useAppStore((s) => s.catalogVersion);
+  const mergeItemsIntoCache = useAppStore((s) => s.mergeItemsIntoCache);
   const activeGroupId = useAppStore((s) => s.activeGroupId);
   const setActiveGroupId = useAppStore((s) => s.setActiveGroupId);
   const setRoute = useAppStore((s) => s.setRoute);
@@ -26,14 +30,21 @@ export const HomeChannelsView: React.FC = () => {
   const dispatchOp = useAppStore((s) => s.dispatchOp);
   const setPendingIndexFolder = useAppStore((s) => s.setPendingIndexFolder);
   const addToast = useAppStore((s) => s.addToast);
-  const getSearchEngine = useAppStore((s) => s.getSearchEngine);
   const selectedItemIds = useAppStore((s) => s.selectedItemIds);
   const selectItem = useAppStore((s) => s.selectItem);
+  const openLightbox = useAppStore((s) => s.openLightbox);
 
   const [editingChannel, setEditingChannel] = useState<Partial<Channel> | null>(null);
   const [initialIndexPath, setInitialIndexPath] = useState('');
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
+
+  const [crossHits, setCrossHits] = useState<ContentItem[]>([]);
+  const [crossTotal, setCrossTotal] = useState(0);
+  const [crossHasMore, setCrossHasMore] = useState(false);
+  const [crossLoading, setCrossLoading] = useState(false);
+  const [crossLoadingMore, setCrossLoadingMore] = useState(false);
+  const querySeqRef = useRef(0);
 
   const groups = useMemo(
     () => Object.values(catalog.channelGroups).sort((a, b) => a.order - b.order),
@@ -47,25 +58,77 @@ export const HomeChannelsView: React.FC = () => {
 
   const channelStats = useMemo(() => {
     const map: Record<string, { itemCount: number; tagKeys: Set<string> }> = {};
-    for (const item of Object.values(catalog.items)) {
-      if (!map[item.channelId]) map[item.channelId] = { itemCount: 0, tagKeys: new Set() };
-      map[item.channelId].itemCount += 1;
-      for (const k of Object.keys(item.tags)) {
-        map[item.channelId].tagKeys.add(k);
-      }
+    for (const [cid, st] of Object.entries(storeChannelStats)) {
+      map[cid] = { itemCount: st.itemCount, tagKeys: new Set(st.tagKeys ?? []) };
     }
     return map;
-  }, [catalog.items]);
+  }, [storeChannelStats]);
 
-  const crossChannelHits = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    return getSearchEngine().search({
-      query: searchQuery,
-      groupId: activeGroupId,
-      sortBy: 'name',
-      sortDir: 'asc',
-    });
-  }, [searchQuery, activeGroupId, catalog, getSearchEngine]);
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q) {
+      setCrossHits([]);
+      setCrossTotal(0);
+      setCrossHasMore(false);
+      setCrossLoading(false);
+      return;
+    }
+    const seq = ++querySeqRef.current;
+    setCrossLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.queryItems({
+          query: q,
+          groupId: activeGroupId,
+          sortBy: 'name',
+          sortDir: 'asc',
+          offset: 0,
+          limit: 120,
+        });
+        if (seq !== querySeqRef.current) return;
+        mergeItemsIntoCache(res.items, res.comments);
+        setCrossHits(res.items);
+        setCrossTotal(res.totalMatched);
+        setCrossHasMore(res.hasMore);
+      } catch {
+        // ignore transient error
+      } finally {
+        if (seq === querySeqRef.current) setCrossLoading(false);
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, activeGroupId, catalogVersion, mergeItemsIntoCache]);
+
+  const loadMoreCrossHits = useCallback(async () => {
+    const q = searchQuery.trim();
+    if (!q || !crossHasMore || crossLoadingMore) return;
+    const seq = querySeqRef.current;
+    setCrossLoadingMore(true);
+    try {
+      const res = await api.queryItems({
+        query: q,
+        groupId: activeGroupId,
+        sortBy: 'name',
+        sortDir: 'asc',
+        offset: crossHits.length,
+        limit: 120,
+      });
+      if (seq !== querySeqRef.current) return;
+      mergeItemsIntoCache(res.items, res.comments);
+      setCrossHits((prev) => [...prev, ...res.items]);
+      setCrossTotal(res.totalMatched);
+      setCrossHasMore(res.hasMore);
+    } catch {
+      // ignore
+    } finally {
+      if (seq === querySeqRef.current) setCrossLoadingMore(false);
+    }
+  }, [searchQuery, activeGroupId, crossHasMore, crossLoadingMore, crossHits.length, mergeItemsIntoCache]);
+
+  const crossChannelHits = useMemo(
+    () => crossHits.map((it) => catalog.items[it.id] ?? it),
+    [crossHits, catalog.items]
+  );
 
   const openNewChannel = () => {
     setInitialIndexPath('');
@@ -185,7 +248,7 @@ export const HomeChannelsView: React.FC = () => {
           <h1 className="page-title">{status?.catalogName || 'Channels'}</h1>
           <p className="page-subtitle">
             {Object.keys(catalog.channels).length} channel(s) ·{' '}
-            {Object.keys(catalog.items).length} indexed asset(s)
+            {totalItemCount} indexed asset(s)
           </p>
         </div>
 
@@ -231,7 +294,7 @@ export const HomeChannelsView: React.FC = () => {
           <div className="section-header" style={{ marginBottom: 12 }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 15 }}>
-                Cross-Channel Results ({crossChannelHits.length})
+                Cross-Channel Results ({crossTotal})
               </h2>
               <p className="page-subtitle">
                 Matching &ldquo;{searchQuery}&rdquo; across{' '}
@@ -239,34 +302,36 @@ export const HomeChannelsView: React.FC = () => {
               </p>
             </div>
           </div>
-          {crossChannelHits.length === 0 ? (
+          {crossLoading && crossChannelHits.length === 0 ? (
+            <div className="empty-state">Searching across channels...</div>
+          ) : crossChannelHits.length === 0 ? (
             <div className="empty-state">No indexed assets matched &ldquo;{searchQuery}&rdquo;.</div>
           ) : (
-            <div className="content-grid zoom-3">
-              {crossChannelHits.map((item) => (
-                <ContentCard
-                  key={item.id}
-                  item={item}
-                  channelTitle={catalog.channels[item.channelId]?.title}
-                  selected={selectedItemIds.includes(item.id)}
-                  onSelect={(e) =>
-                    selectItem(
-                      item.id,
-                      e.ctrlKey || e.metaKey,
-                      e.shiftKey ? crossChannelHits : undefined
-                    )
-                  }
-                  onDoubleClick={() => {
-                    selectItem(item.id);
-                    if (item.itemType === 'url' && !item.thumbnailId) {
-                      window.open(item.filePath, '_blank', 'noopener');
-                    } else {
-                      useAppStore.getState().openLightbox(item.id);
-                    }
-                  }}
-                />
-              ))}
-            </div>
+            <VirtualizedContentGrid
+              items={crossChannelHits}
+              gridZoom={3}
+              selectedItemIds={selectedItemIds}
+              getChannelTitle={(item) => catalog.channels[item.channelId]?.title}
+              onSelect={(item, e) =>
+                selectItem(
+                  item.id,
+                  e.ctrlKey || e.metaKey,
+                  e.shiftKey ? crossChannelHits : undefined
+                )
+              }
+              onDoubleClick={(item) => {
+                selectItem(item.id);
+                if (item.itemType === 'url' && !item.thumbnailId) {
+                  window.open(item.filePath, '_blank', 'noopener');
+                } else {
+                  openLightbox(item.id);
+                }
+              }}
+              onContextMenu={() => {}}
+              hasMore={crossHasMore}
+              loadingMore={crossLoadingMore}
+              onLoadMore={() => void loadMoreCrossHits()}
+            />
           )}
         </div>
       )}

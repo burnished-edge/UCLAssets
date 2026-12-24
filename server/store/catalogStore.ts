@@ -6,21 +6,32 @@ import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   AppConfig,
+  CatalogManifestPayload,
   CatalogOp,
   CatalogOpType,
   CatalogState,
   CatalogStatus,
+  ChannelStats,
+  CommentItem,
   ContentItem,
+  ExtractedTextSource,
+  ItemQueryRequest,
+  ItemQueryResponse,
+  KeyCardStatBucket,
   Palette,
+  QueryFacetGroup,
   StreamRule,
   WritePortableConfigResult,
 } from '../../src/types/catalog.js';
+import { collectChannelFacets, sortItems } from '../../src/utils/searchEngine.js';
+import { loadTaxonomy } from '../parsers/aecTaxonomy.js';
 import {
   computePortabilityStats,
   computePortableRelativeDir,
   dehydrateItem,
   dehydrateStreamRule,
   hydrateCatalogState,
+  hydrateItem,
   isPortableToken,
   resolveConfigRelativePath,
   resolveMappedDriveToUnc,
@@ -40,6 +51,48 @@ export interface SnapshotFile {
   compactedAt: string;
   appliedOpIds: string[];
   state: CatalogState;
+}
+
+export interface ManifestFile {
+  schemaVersion: number;
+  compactedAt: string;
+  appliedOpIds: string[];
+  catalogId: string;
+  catalogName: string;
+  channels: CatalogState['channels'];
+  channelGroups: CatalogState['channelGroups'];
+  palettes: CatalogState['palettes'];
+  relatedCategories: CatalogState['relatedCategories'];
+  relatedLinks: CatalogState['relatedLinks'];
+  streamRules: CatalogState['streamRules'];
+  channelStats: Record<string, ChannelStats>;
+  portabilityStats: {
+    portableItems: number;
+    absoluteItems: number;
+    portableStreamRules: number;
+    absoluteStreamRules: number;
+  };
+}
+
+export interface ChannelShardFile {
+  schemaVersion: number;
+  channelId: string;
+  compactedAt: string;
+  items: Record<string, ContentItem>;
+  comments: Record<string, CommentItem[]>;
+}
+
+export interface SearchTextEntry {
+  text: string;
+  source?: ExtractedTextSource;
+  signature?: string;
+}
+
+export interface SearchTextShardFile {
+  schemaVersion: number;
+  channelId: string;
+  compactedAt: string;
+  texts: Record<string, SearchTextEntry>;
 }
 
 export interface CatalogMetaFile {
@@ -104,13 +157,26 @@ export class CatalogStore extends EventEmitter {
   private config: AppConfig;
   private rawState: CatalogState = createEmptyCatalogState();
   private state: CatalogState = createEmptyCatalogState();
-  private snapshotState: CatalogState = createEmptyCatalogState();
-  private snapshotAppliedOpIds = new Set<string>();
   private appliedOpIds = new Set<string>();
   private processedFiles = new Set<string>();
   private lastFilenameApplied = '';
   private lastSnapshotSignature = '';
   private lastOpCount = 0;
+
+  private storageFormat: 'v1_snapshot' | 'v2_sharded' = 'v1_snapshot';
+  private loadedChannels = new Set<string>();
+  private loadedSearchTextChannels = new Set<string>();
+  private searchTexts = new Map<string, SearchTextEntry>();
+  private channelStats: Record<string, ChannelStats> = {};
+  private portabilityStatsCache = {
+    portableItems: 0,
+    absoluteItems: 0,
+    portableStreamRules: 0,
+    absoluteStreamRules: 0,
+  };
+  private pendingOps: CatalogOp[] = [];
+  private searchHaystackCache = new Map<string, string>();
+  private searchHaystackRevision = -1;
 
   private catalogPath: string | null = null;
   private connected = false;
@@ -289,8 +355,139 @@ export class CatalogStore extends EventEmitter {
     return this.getConfig();
   }
 
+  public getStorageFormat(): 'v1_snapshot' | 'v2_sharded' {
+    return this.storageFormat;
+  }
+
+  public getLoadedChannelIds(): string[] {
+    return Array.from(this.loadedChannels);
+  }
+
+  public getLoadedSearchTextChannelIds(): string[] {
+    return Array.from(this.loadedSearchTextChannels);
+  }
+
+  private safeShardFileName(channelId: string): string {
+    const clean = String(channelId).replace(/[^a-zA-Z0-9._-]/g, '_');
+    return clean || 'default';
+  }
+
+  private getShardCacheDir(): string | null {
+    if (!this.catalogPath) return null;
+    const h = crypto
+      .createHash('sha256')
+      .update(this.catalogPath.toLowerCase())
+      .digest('hex')
+      .slice(0, 16);
+    return path.join(this.config.localCacheDir, 'catalog-cache', h);
+  }
+
+  private readCachedShardJson<T>(remotePath: string, cacheKey: string): T | null {
+    if (!fs.existsSync(remotePath)) return null;
+    const st = fs.statSync(remotePath);
+    const sig = `${Math.floor(st.mtimeMs)}:${st.size}`;
+    const cacheDir = this.getShardCacheDir();
+    if (cacheDir && cacheKey) {
+      const cJson = path.join(cacheDir, `${cacheKey}.json`);
+      const cSig = path.join(cacheDir, `${cacheKey}.sig`);
+      if (fs.existsSync(cSig) && fs.existsSync(cJson)) {
+        try {
+          if (fs.readFileSync(cSig, 'utf8').trim() === sig) {
+            return JSON.parse(fs.readFileSync(cJson, 'utf8')) as T;
+          }
+        } catch {
+          // cache miss
+        }
+      }
+    }
+    const raw = fs.readFileSync(remotePath, 'utf8');
+    if (cacheDir && cacheKey) {
+      try {
+        fs.mkdirSync(cacheDir, { recursive: true });
+        this.writeAtomicText(path.join(cacheDir, `${cacheKey}.json`), raw);
+        this.writeAtomicText(path.join(cacheDir, `${cacheKey}.sig`), sig);
+      } catch {
+        // non-fatal
+      }
+    }
+    return JSON.parse(raw) as T;
+  }
+
+  private writeLocalShardCache(remotePath: string, cacheKey: string, jsonText: string): void {
+    try {
+      const cacheDir = this.getShardCacheDir();
+      if (!cacheDir || !cacheKey || !fs.existsSync(remotePath)) return;
+      const st = fs.statSync(remotePath);
+      const sig = `${Math.floor(st.mtimeMs)}:${st.size}`;
+      fs.mkdirSync(cacheDir, { recursive: true });
+      this.writeAtomicText(path.join(cacheDir, `${cacheKey}.json`), jsonText);
+      this.writeAtomicText(path.join(cacheDir, `${cacheKey}.sig`), sig);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  private extractItemSearchText(item: ContentItem): ContentItem {
+    if (!item || !item.id || !item.metadata) return item;
+    const rawText = item.metadata.extractedText;
+    if (typeof rawText === 'string' && rawText.length > 0) {
+      this.searchTexts.set(item.id, {
+        text: rawText,
+        source: item.metadata.extractedTextSource,
+        signature: item.metadata.extractedTextSignature,
+      });
+      const nextMeta = { ...item.metadata, hasExtractedText: true };
+      delete nextMeta.extractedText;
+      return { ...item, metadata: nextMeta };
+    }
+    if (this.searchTexts.has(item.id) && !item.metadata.hasExtractedText) {
+      return { ...item, metadata: { ...item.metadata, hasExtractedText: true } };
+    }
+    return item;
+  }
+
+  private areAllChannelsLoaded(): boolean {
+    if (this.storageFormat !== 'v2_sharded') return true;
+    for (const cid of Object.keys(this.rawState.channels)) {
+      if (!this.loadedChannels.has(cid)) return false;
+    }
+    return true;
+  }
+
+  private updateChannelStatsForChannel(channelId: string): void {
+    let itemCount = 0;
+    let brokenCount = 0;
+    let flaggedCount = 0;
+    const tagKeys = new Set<string>();
+    for (const it of Object.values(this.state.items)) {
+      if (it.channelId !== channelId) continue;
+      itemCount += 1;
+      if (it.status === 'broken_path') brokenCount += 1;
+      if (it.isFlagged) flaggedCount += 1;
+      for (const k of Object.keys(it.tags ?? {})) tagKeys.add(k);
+    }
+    this.channelStats[channelId] = {
+      itemCount,
+      tagKeys: Array.from(tagKeys),
+      brokenCount,
+      flaggedCount,
+    };
+  }
+
+  private updateAllLoadedChannelStats(): void {
+    for (const cid of Object.keys(this.state.channels)) {
+      if (this.loadedChannels.has(cid)) {
+        this.updateChannelStatsForChannel(cid);
+      } else if (!this.channelStats[cid]) {
+        this.channelStats[cid] = { itemCount: 0, tagKeys: [], brokenCount: 0, flaggedCount: 0 };
+      }
+    }
+  }
+
   public getStatus(): CatalogStatus {
-    const stats = computePortabilityStats(this.rawState);
+    const stats = this.areAllChannelsLoaded()
+      ? computePortabilityStats(this.rawState)
+      : this.portabilityStatsCache;
     return {
       connected: this.connected,
       catalogPath: this.catalogPath,
@@ -305,14 +502,48 @@ export class CatalogStore extends EventEmitter {
       absoluteItems: stats.absoluteItems,
       portableStreamRules: stats.portableStreamRules,
       absoluteStreamRules: stats.absoluteStreamRules,
+      storageFormat: this.storageFormat,
+    };
+  }
+
+  public getManifest(): CatalogManifestPayload {
+    const channelStatsOut: Record<string, ChannelStats> = {};
+    let totalItemCount = 0;
+    let brokenItemCount = 0;
+    for (const cid of Object.keys(this.state.channels)) {
+      const st = this.channelStats[cid] ?? {
+        itemCount: 0,
+        tagKeys: [],
+        brokenCount: 0,
+        flaggedCount: 0,
+      };
+      channelStatsOut[cid] = st;
+      totalItemCount += st.itemCount;
+      brokenItemCount += st.brokenCount;
+    }
+    return {
+      schemaVersion: 2,
+      catalogId: this.state.catalogId,
+      catalogName: this.state.catalogName,
+      channels: this.state.channels,
+      channelGroups: this.state.channelGroups,
+      palettes: this.state.palettes,
+      relatedCategories: this.state.relatedCategories,
+      relatedLinks: this.state.relatedLinks,
+      streamRules: this.state.streamRules,
+      channelStats: channelStatsOut,
+      totalItemCount,
+      brokenItemCount,
     };
   }
 
   public getState(): CatalogState {
+    this.ensureAllChannelsLoaded(false);
     return this.state;
   }
 
   public getRawState(): CatalogState {
+    this.ensureAllChannelsLoaded(false);
     return this.rawState;
   }
 
@@ -418,6 +649,8 @@ export class CatalogStore extends EventEmitter {
     const opsDir = path.join(targetPath, 'ops');
     const thumbsDir = path.join(targetPath, 'thumbs');
     const locksDir = path.join(targetPath, 'locks');
+    const channelsDir = path.join(targetPath, 'channels');
+    const searchTextDir = path.join(targetPath, 'search-text');
 
     const exists = fs.existsSync(targetPath);
     if (!exists) {
@@ -435,9 +668,11 @@ export class CatalogStore extends EventEmitter {
       fs.mkdirSync(opsDir, { recursive: true });
       fs.mkdirSync(thumbsDir, { recursive: true });
       fs.mkdirSync(locksDir, { recursive: true });
+      fs.mkdirSync(channelsDir, { recursive: true });
+      fs.mkdirSync(searchTextDir, { recursive: true });
       const catalogId = uuidv4();
       const meta: CatalogMetaFile = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         catalogId,
         catalogName,
         createdAt: new Date().toISOString(),
@@ -445,19 +680,32 @@ export class CatalogStore extends EventEmitter {
       if (!fs.existsSync(metaFile)) {
         this.writeAtomicText(metaFile, JSON.stringify(meta, null, 2));
       }
-      const snapshotPath = path.join(targetPath, 'snapshot.json');
-      if (!fs.existsSync(snapshotPath)) {
+      const manifestFile = path.join(targetPath, 'manifest.json');
+      if (!fs.existsSync(manifestFile)) {
         const empty = createEmptyCatalogState(catalogId, catalogName);
-        const snap: SnapshotFile = {
-          schemaVersion: 1,
+        const manifest: ManifestFile = {
+          schemaVersion: 2,
           compactedAt: new Date().toISOString(),
           appliedOpIds: [],
-          state: empty,
+          catalogId,
+          catalogName,
+          channels: empty.channels,
+          channelGroups: empty.channelGroups,
+          palettes: empty.palettes,
+          relatedCategories: empty.relatedCategories,
+          relatedLinks: empty.relatedLinks,
+          streamRules: empty.streamRules,
+          channelStats: {},
+          portabilityStats: {
+            portableItems: 0,
+            absoluteItems: 0,
+            portableStreamRules: 0,
+            absoluteStreamRules: 0,
+          },
         };
-        this.writeAtomicText(snapshotPath, JSON.stringify(snap, null, 2));
+        this.writeAtomicText(manifestFile, JSON.stringify(manifest, null, 2));
       }
     } else {
-      // Ensure subdirs exist if writable
       try {
         if (!fs.existsSync(thumbsDir)) fs.mkdirSync(thumbsDir, { recursive: true });
         if (!fs.existsSync(locksDir)) fs.mkdirSync(locksDir, { recursive: true });
@@ -474,6 +722,11 @@ export class CatalogStore extends EventEmitter {
     this.processedFiles.clear();
     this.appliedOpIds.clear();
     this.lastFilenameApplied = '';
+    this.loadedChannels.clear();
+    this.loadedSearchTextChannels.clear();
+    this.searchTexts.clear();
+    this.channelStats = {};
+    this.pendingOps = [];
 
     const recents = [targetPath, ...this.config.recentCatalogs.filter((p) => p !== targetPath)].slice(0, 8);
     this.config = {
@@ -487,59 +740,521 @@ export class CatalogStore extends EventEmitter {
     return this.getStatus();
   }
 
+  private filterOpForChannel(op: CatalogOp, channelId: string): CatalogOp | null {
+    const p = op.payload as Record<string, unknown>;
+    if (!p || typeof p !== 'object') return null;
+    if (op.type === 'ITEMS_UPSERT' && Array.isArray(p.items)) {
+      const matching = (p.items as ContentItem[]).filter((it) => it && it.channelId === channelId);
+      if (matching.length === 0) return null;
+      return { ...op, payload: { ...p, items: matching } };
+    }
+    if (
+      op.type === 'ITEMS_DELETE' ||
+      op.type === 'ITEM_PATCH' ||
+      op.type === 'TAGS_BULK_APPLY' ||
+      op.type === 'STATUS_BULK_UPDATE' ||
+      op.type === 'PATHS_BULK_REPLACE' ||
+      op.type === 'COMMENT_ADD' ||
+      op.type === 'COMMENT_DELETE'
+    ) {
+      return op;
+    }
+    return null;
+  }
+
+  private stripSearchTextFromOp(op: CatalogOp): CatalogOp {
+    const p = op.payload as Record<string, unknown>;
+    if (!p || typeof p !== 'object') return op;
+    if (op.type === 'ITEMS_UPSERT' && Array.isArray(p.items)) {
+      const stripped = (p.items as ContentItem[]).map((it) => this.extractItemSearchText(it));
+      return { ...op, payload: { ...p, items: stripped } };
+    }
+    if (op.type === 'ITEM_PATCH' && typeof p.itemId === 'string' && p.patch && typeof p.patch === 'object') {
+      const patch = p.patch as Partial<ContentItem>;
+      if (patch.metadata && typeof patch.metadata.extractedText === 'string' && patch.metadata.extractedText.length > 0) {
+        this.searchTexts.set(p.itemId, {
+          text: patch.metadata.extractedText,
+          source: patch.metadata.extractedTextSource,
+          signature: patch.metadata.extractedTextSignature,
+        });
+        const nextMeta = { ...patch.metadata, hasExtractedText: true };
+        delete nextMeta.extractedText;
+        return { ...op, payload: { ...p, patch: { ...patch, metadata: nextMeta } } };
+      }
+    }
+    return op;
+  }
+
+  private applyOpToLoadedStates(rawOp: CatalogOp, onlyForChannelId?: string): void {
+    const op = this.stripSearchTextFromOp(rawOp);
+
+    if (onlyForChannelId) {
+      const scoped = this.filterOpForChannel(op, onlyForChannelId);
+      if (!scoped) return;
+      this.rawState = applyOp(this.rawState, scoped);
+      this.state = hydrateCatalogState(this.rawState, this.catalogPath);
+      return;
+    }
+
+    if (this.storageFormat === 'v2_sharded' && op.type === 'ITEMS_UPSERT') {
+      const p = op.payload as { items?: ContentItem[] };
+      const allItems = Array.isArray(p?.items) ? p.items : [];
+      const loadedItems: ContentItem[] = [];
+      const unloadedCounts = new Map<string, number>();
+      for (const it of allItems) {
+        if (!it) continue;
+        if (this.loadedChannels.has(it.channelId)) {
+          loadedItems.push(it);
+        } else {
+          unloadedCounts.set(it.channelId, (unloadedCounts.get(it.channelId) ?? 0) + 1);
+        }
+      }
+      for (const [ucid, addCount] of unloadedCounts.entries()) {
+        const cur = this.channelStats[ucid] ?? { itemCount: 0, tagKeys: [], brokenCount: 0, flaggedCount: 0 };
+        this.channelStats[ucid] = { ...cur, itemCount: cur.itemCount + addCount };
+      }
+      if (loadedItems.length === 0) return;
+      this.rawState = applyOp(this.rawState, { ...op, payload: { ...p, items: loadedItems } });
+      return;
+    }
+
+    if (op.type === 'CHANNEL_UPSERT') {
+      const ch = (op.payload as { channel?: { id?: string } })?.channel;
+      if (ch?.id && !this.rawState.channels[ch.id]) {
+        this.loadedChannels.add(ch.id);
+        this.loadedSearchTextChannels.add(ch.id);
+      }
+    } else if (op.type === 'CHANNEL_DELETE') {
+      const delCid = String((op.payload as { channelId?: string })?.channelId ?? '');
+      if (delCid) {
+        this.loadedChannels.delete(delCid);
+        this.loadedSearchTextChannels.delete(delCid);
+        delete this.channelStats[delCid];
+      }
+    }
+
+    this.rawState = applyOp(this.rawState, op);
+  }
+
+  public ensureChannelLoaded(channelId: string): void {
+    if (!channelId || !this.catalogPath) return;
+    if (this.storageFormat !== 'v2_sharded') return;
+    if (this.loadedChannels.has(channelId)) return;
+
+    const safeName = this.safeShardFileName(channelId);
+    const shardPath = path.join(this.catalogPath, 'channels', `${safeName}.json`);
+    if (fs.existsSync(shardPath)) {
+      try {
+        const shard = this.readCachedShardJson<ChannelShardFile>(shardPath, `ch_${safeName}`);
+        if (shard && typeof shard === 'object') {
+          const nextRawItems = { ...this.rawState.items };
+          const nextHydratedItems = { ...this.state.items };
+          for (const [id, rawItem] of Object.entries(shard.items ?? {})) {
+            if (!rawItem) continue;
+            const stripped = this.extractItemSearchText(rawItem);
+            nextRawItems[id] = stripped;
+            nextHydratedItems[id] = hydrateItem(stripped, this.catalogPath);
+          }
+          const nextRawComments = { ...this.rawState.comments, ...(shard.comments ?? {}) };
+          const nextStateComments = { ...this.state.comments, ...(shard.comments ?? {}) };
+          this.rawState = { ...this.rawState, items: nextRawItems, comments: nextRawComments };
+          this.state = { ...this.state, items: nextHydratedItems, comments: nextStateComments };
+        }
+      } catch {
+        // ignore unreadable shard
+      }
+    }
+
+    this.loadedChannels.add(channelId);
+    for (const pOp of this.pendingOps) {
+      this.applyOpToLoadedStates(pOp, channelId);
+    }
+    this.updateChannelStatsForChannel(channelId);
+  }
+
+  public ensureSearchTextLoaded(channelId: string): void {
+    if (!channelId || !this.catalogPath) return;
+    if (this.storageFormat !== 'v2_sharded') return;
+    if (this.loadedSearchTextChannels.has(channelId)) return;
+
+    const safeName = this.safeShardFileName(channelId);
+    const stPath = path.join(this.catalogPath, 'search-text', `${safeName}.json`);
+    if (fs.existsSync(stPath)) {
+      try {
+        const parsed = this.readCachedShardJson<SearchTextShardFile>(stPath, `st_${safeName}`);
+        if (parsed && parsed.texts && typeof parsed.texts === 'object') {
+          for (const [iid, entry] of Object.entries(parsed.texts)) {
+            if (!this.searchTexts.has(iid) && entry) {
+              if (typeof entry === 'string') {
+                this.searchTexts.set(iid, { text: entry });
+              } else if (typeof entry.text === 'string') {
+                this.searchTexts.set(iid, entry);
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore unreadable search-text shard
+      }
+    }
+    this.loadedSearchTextChannels.add(channelId);
+  }
+
+  public ensureAllChannelsLoaded(includeSearchText = false): void {
+    for (const cid of Object.keys(this.rawState.channels)) {
+      this.ensureChannelLoaded(cid);
+      if (includeSearchText) {
+        this.ensureSearchTextLoaded(cid);
+      }
+    }
+  }
+
+  public getItemExtractedText(itemId: string): {
+    itemId: string;
+    extractedText: string;
+    extractedTextSource?: string;
+    extractedTextSignature?: string;
+  } | null {
+    if (!itemId) return null;
+    if (!this.state.items[itemId]) {
+      this.ensureAllChannelsLoaded(false);
+    }
+    const item = this.state.items[itemId];
+    if (!item) return null;
+    this.ensureSearchTextLoaded(item.channelId);
+    const entry = this.searchTexts.get(itemId);
+    return {
+      itemId,
+      extractedText: entry?.text ?? '',
+      extractedTextSource: entry?.source ?? item.metadata.extractedTextSource,
+      extractedTextSignature: entry?.signature ?? item.metadata.extractedTextSignature,
+    };
+  }
+
+  private getItemSearchHaystack(item: ContentItem): string {
+    if (this.searchHaystackRevision !== this.revision) {
+      this.searchHaystackCache.clear();
+      this.searchHaystackRevision = this.revision;
+    }
+    const cached = this.searchHaystackCache.get(item.id);
+    if (cached !== undefined) return cached;
+
+    const st = this.searchTexts.get(item.id);
+    const parts: string[] = [
+      item.displayName,
+      item.filePath,
+      item.fileExtension,
+      item.metadata.revitVersion ?? '',
+      item.metadata.revitFamily ?? '',
+      item.metadata.revitType ?? '',
+      item.metadata.revitSheetNumber ?? '',
+      item.metadata.revitSheetName ?? '',
+      item.metadata.revitCategory ?? '',
+      item.metadata.revitManufacturer ?? '',
+      item.metadata.revitModel ?? '',
+      item.metadata.revitDescription ?? '',
+      item.metadata.revitHostType ?? '',
+      item.metadata.revitAssemblyCode ?? '',
+      item.metadata.revitKeynote ?? '',
+      item.metadata.revitOmniClass ?? '',
+      ...(item.metadata.revitTypes ?? []),
+      st?.text ?? item.metadata.extractedText ?? '',
+      item.metadata.dwgVersion ?? '',
+      item.metadata.skpVersion ?? '',
+      item.metadata.rhinoVersion ?? '',
+    ];
+    for (const [k, vals] of Object.entries(item.tags ?? {})) {
+      parts.push(k);
+      for (const v of vals) parts.push(v);
+    }
+    const hay = parts.join(' ').toLowerCase();
+    this.searchHaystackCache.set(item.id, hay);
+    return hay;
+  }
+
+  public queryItems(req: ItemQueryRequest): ItemQueryResponse {
+    this.sync();
+
+    if (Array.isArray(req.itemIds)) {
+      const missing = req.itemIds.some((id) => !this.state.items[id]);
+      if (missing) this.ensureAllChannelsLoaded(false);
+      const items: ContentItem[] = [];
+      const comments: Record<string, CommentItem[]> = {};
+      for (const id of req.itemIds) {
+        const it = this.state.items[id];
+        if (it) {
+          items.push(it);
+          if (this.state.comments[id]) comments[id] = this.state.comments[id];
+        }
+      }
+      return {
+        items,
+        comments,
+        totalMatched: items.length,
+        channelTotal: items.length,
+        offset: 0,
+        limit: items.length,
+        hasMore: false,
+        revision: this.revision,
+      };
+    }
+
+    const channelId = req.channelId || null;
+    const groupId = req.groupId || null;
+    const rawQuery = (req.query ?? '').trim().toLowerCase();
+    const offset = Math.max(0, Number(req.offset ?? 0) || 0);
+    const limit = Math.min(50000, Math.max(1, Number(req.limit ?? 120) || 120));
+
+    if (channelId) {
+      this.ensureChannelLoaded(channelId);
+      if (rawQuery) this.ensureSearchTextLoaded(channelId);
+    } else {
+      this.ensureAllChannelsLoaded(Boolean(rawQuery));
+    }
+
+    let allowedGroupChannels: Set<string> | null = null;
+    if (groupId) {
+      allowedGroupChannels = new Set<string>();
+      for (const ch of Object.values(this.state.channels)) {
+        if (ch.groupIds?.includes(groupId)) allowedGroupChannels.add(ch.id);
+      }
+    }
+
+    const termVariantGroups: string[][] = [];
+    if (rawQuery) {
+      const { taxonomy } = loadTaxonomy(this.catalogPath);
+      const synMap = new Map<string, Set<string>>();
+      for (const grp of taxonomy.querySynonyms ?? []) {
+        const cleaned = grp.map((s) => String(s).trim().toLowerCase()).filter(Boolean);
+        if (cleaned.length < 2) continue;
+        for (const entry of cleaned) {
+          for (const key of [entry, entry.replace(/[^a-z0-9]+/g, '')]) {
+            if (!key) continue;
+            let set = synMap.get(key);
+            if (!set) {
+              set = new Set();
+              synMap.set(key, set);
+            }
+            for (const alt of cleaned) set.add(alt);
+          }
+        }
+      }
+      for (const term of rawQuery.split(/\s+/).filter(Boolean)) {
+        const noPunct = term.replace(/[^a-z0-9]+/g, '');
+        const variants = new Set<string>([term]);
+        const hit = synMap.get(term) ?? (noPunct ? synMap.get(noPunct) : undefined);
+        if (hit) {
+          for (const alt of hit) variants.add(alt);
+        }
+        termVariantGroups.push(Array.from(variants));
+      }
+    }
+
+    const activeFilters = Object.entries(req.tagFilters ?? {}).filter(([, vals]) => vals.length > 0);
+    const matchModes = req.tagMatchMode ?? {};
+
+    const channelAllItems: ContentItem[] = [];
+    const matched: ContentItem[] = [];
+
+    for (const item of Object.values(this.state.items)) {
+      if (channelId && item.channelId !== channelId) continue;
+      if (allowedGroupChannels && !allowedGroupChannels.has(item.channelId)) continue;
+      if (channelId) channelAllItems.push(item);
+
+      if (req.onlyFlagged && !item.isFlagged) continue;
+      if (req.onlyBroken && item.status !== 'broken_path') continue;
+      if (req.onlyNeedsThumb && item.thumbnailId !== null && !item.thumbnailNeedsReview) continue;
+      if (req.onlyNeedsClassification && !item.metadata.needsClassification) continue;
+
+      let passesTags = true;
+      for (const [k, reqVals] of activeFilters) {
+        const itemVals = new Set((item.tags[k] ?? []).map((v) => v.toLowerCase()));
+        const mode = matchModes[k] ?? 'OR';
+        if (mode === 'AND') {
+          if (!reqVals.every((rv) => itemVals.has(rv.toLowerCase()))) {
+            passesTags = false;
+            break;
+          }
+        } else {
+          if (!reqVals.some((rv) => itemVals.has(rv.toLowerCase()))) {
+            passesTags = false;
+            break;
+          }
+        }
+      }
+      if (!passesTags) continue;
+
+      if (termVariantGroups.length > 0) {
+        const hay = this.getItemSearchHaystack(item);
+        let allHit = true;
+        for (const group of termVariantGroups) {
+          if (!group.some((v) => hay.includes(v))) {
+            allHit = false;
+            break;
+          }
+        }
+        if (!allHit) continue;
+      }
+
+      matched.push(item);
+    }
+
+    const sorted = sortItems(matched, req.sortBy ?? 'name', req.sortDir ?? 'asc');
+    const pageItems = sorted.slice(offset, offset + limit);
+    const comments: Record<string, CommentItem[]> = {};
+    for (const it of pageItems) {
+      if (this.state.comments[it.id]) comments[it.id] = this.state.comments[it.id];
+    }
+
+    const resp: ItemQueryResponse = {
+      items: pageItems,
+      comments,
+      totalMatched: sorted.length,
+      channelTotal: channelId ? channelAllItems.length : sorted.length,
+      offset,
+      limit,
+      hasMore: offset + pageItems.length < sorted.length,
+      revision: this.revision,
+    };
+
+    if (req.includeMatchedIds) {
+      resp.matchedIds = sorted.map((it) => it.id);
+    }
+
+    if (req.includeFacets) {
+      const chObj = channelId ? this.state.channels[channelId] : undefined;
+      const pool = sorted.length > 0 ? sorted : channelAllItems;
+      resp.facets = collectChannelFacets(
+        pool,
+        chObj?.tagOrder ?? [],
+        chObj?.hiddenTagKeys ?? []
+      ) as QueryFacetGroup[];
+    }
+
+    if (req.includeKeyCards && req.keyCardKey) {
+      const counts = new Map<string, number>();
+      for (const it of sorted) {
+        for (const v of it.tags?.[req.keyCardKey] ?? []) {
+          counts.set(v, (counts.get(v) ?? 0) + 1);
+        }
+      }
+      resp.keyCardStats = Array.from(counts.entries())
+        .map(([value, count]): KeyCardStatBucket => ({ value, count }))
+        .sort((a, b) => a.value.localeCompare(b.value, undefined, { numeric: true }));
+    }
+
+    return resp;
+  }
+
   public sync(forceReset = false): boolean {
     if (!this.connected || !this.catalogPath) return false;
 
     const metaFile = path.join(this.catalogPath, 'catalog.meta.json');
+    const manifestFile = path.join(this.catalogPath, 'manifest.json');
     const snapshotFile = path.join(this.catalogPath, 'snapshot.json');
     const opsDir = path.join(this.catalogPath, 'ops');
 
     let changed = forceReset;
+    let didFullReset = false;
 
-    // 1. Check snapshot signature
+    const useV2 = fs.existsSync(manifestFile);
     let snapshotSig = 'none';
-    if (fs.existsSync(snapshotFile)) {
+    if (useV2) {
+      try {
+        const st = fs.statSync(manifestFile);
+        snapshotSig = `v2:${Math.floor(st.mtimeMs)}:${st.size}`;
+      } catch {
+        snapshotSig = 'none';
+      }
+    } else if (fs.existsSync(snapshotFile)) {
       try {
         const st = fs.statSync(snapshotFile);
-        snapshotSig = `${st.mtimeMs}:${st.size}`;
+        snapshotSig = `v1:${Math.floor(st.mtimeMs)}:${st.size}`;
       } catch {
         snapshotSig = 'none';
       }
     }
 
     if (forceReset || snapshotSig !== this.lastSnapshotSignature) {
-      if (fs.existsSync(snapshotFile)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(snapshotFile, 'utf8')) as SnapshotFile;
-          if (parsed && parsed.state) {
-            this.snapshotState = parsed.state;
-            this.snapshotAppliedOpIds = new Set(parsed.appliedOpIds ?? []);
-          }
-        } catch {
-          // If snapshot is mid-write or invalid, keep existing snapshotState
-        }
-      } else {
-        let metaName = 'UCLAssets Shared Catalog';
-        let metaId = 'default';
-        if (fs.existsSync(metaFile)) {
-          try {
-            const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')) as CatalogMetaFile;
-            metaName = meta.catalogName || metaName;
-            metaId = meta.catalogId || metaId;
-          } catch {
-            // ignore
-          }
-        }
-        this.snapshotState = createEmptyCatalogState(metaId, metaName);
-        this.snapshotAppliedOpIds = new Set();
-      }
-
-      this.rawState = this.snapshotState;
-      this.appliedOpIds = new Set(this.snapshotAppliedOpIds);
+      this.loadedChannels.clear();
+      this.loadedSearchTextChannels.clear();
+      this.searchTexts.clear();
+      this.channelStats = {};
+      this.pendingOps = [];
+      this.appliedOpIds.clear();
       this.processedFiles.clear();
       this.lastFilenameApplied = '';
+
+      if (useV2) {
+        this.storageFormat = 'v2_sharded';
+        try {
+          const parsed = this.readCachedShardJson<ManifestFile>(manifestFile, 'manifest');
+          if (parsed) {
+            const base = createEmptyCatalogState(
+              parsed.catalogId || 'default',
+              parsed.catalogName || 'UCLAssets Shared Catalog'
+            );
+            base.channels = parsed.channels ?? {};
+            base.channelGroups = parsed.channelGroups ?? {};
+            base.palettes = parsed.palettes ?? {};
+            base.relatedCategories = Array.isArray(parsed.relatedCategories) ? parsed.relatedCategories : [];
+            base.relatedLinks = parsed.relatedLinks ?? {};
+            base.streamRules = parsed.streamRules ?? {};
+            this.rawState = base;
+            this.appliedOpIds = new Set(parsed.appliedOpIds ?? []);
+            this.channelStats = parsed.channelStats ?? {};
+            if (parsed.portabilityStats) {
+              this.portabilityStatsCache = { ...parsed.portabilityStats };
+            }
+          } else {
+            this.rawState = createEmptyCatalogState();
+          }
+        } catch {
+          this.rawState = createEmptyCatalogState();
+        }
+      } else {
+        this.storageFormat = 'v1_snapshot';
+        if (fs.existsSync(snapshotFile)) {
+          try {
+            const parsed = this.readCachedShardJson<SnapshotFile>(snapshotFile, 'snapshot_v1');
+            if (parsed && parsed.state) {
+              this.rawState = parsed.state;
+              this.appliedOpIds = new Set(parsed.appliedOpIds ?? []);
+            } else {
+              this.rawState = createEmptyCatalogState();
+            }
+          } catch {
+            this.rawState = createEmptyCatalogState();
+          }
+        } else {
+          let metaName = 'UCLAssets Shared Catalog';
+          let metaId = 'default';
+          if (fs.existsSync(metaFile)) {
+            try {
+              const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')) as CatalogMetaFile;
+              metaName = meta.catalogName || metaName;
+              metaId = meta.catalogId || metaId;
+            } catch {
+              // ignore
+            }
+          }
+          this.rawState = createEmptyCatalogState(metaId, metaName);
+        }
+
+        const strippedItems: Record<string, ContentItem> = {};
+        for (const [id, it] of Object.entries(this.rawState.items ?? {})) {
+          strippedItems[id] = this.extractItemSearchText(it);
+        }
+        this.rawState = { ...this.rawState, items: strippedItems };
+        for (const cid of Object.keys(this.rawState.channels ?? {})) {
+          this.loadedChannels.add(cid);
+          this.loadedSearchTextChannels.add(cid);
+        }
+      }
+
       this.lastSnapshotSignature = snapshotSig;
       changed = true;
+      didFullReset = true;
     }
 
     // 2. Scan ops directory
@@ -556,7 +1271,6 @@ export class CatalogStore extends EventEmitter {
     }
     this.lastOpCount = opFiles.length;
 
-    // Detect if any unseen op sorts BEFORE an already-applied op (clock skew / delayed upload)
     let needsFullReplay = false;
     const unseenFiles: string[] = [];
     for (const file of opFiles) {
@@ -568,16 +1282,11 @@ export class CatalogStore extends EventEmitter {
       }
     }
 
-    if (needsFullReplay) {
-      this.rawState = this.snapshotState;
-      this.appliedOpIds = new Set(this.snapshotAppliedOpIds);
-      this.processedFiles.clear();
-      this.lastFilenameApplied = '';
-      for (const file of opFiles) {
-        this.applyOpFileIfUnseen(opsDir, file);
-      }
-      changed = true;
-    } else if (unseenFiles.length > 0) {
+    if (needsFullReplay && !didFullReset) {
+      return this.sync(true);
+    }
+
+    if (unseenFiles.length > 0) {
       for (const file of unseenFiles) {
         const applied = this.applyOpFileIfUnseen(opsDir, file);
         if (applied) changed = true;
@@ -587,6 +1296,10 @@ export class CatalogStore extends EventEmitter {
     this.lastSyncedAt = new Date().toISOString();
     if (changed) {
       this.state = hydrateCatalogState(this.rawState, this.catalogPath);
+      this.updateAllLoadedChannelStats();
+      if (this.areAllChannelsLoaded()) {
+        this.portabilityStatsCache = computePortabilityStats(this.rawState);
+      }
       this.revision += 1;
       this.emit('updated', this.getStatus());
     }
@@ -599,7 +1312,6 @@ export class CatalogStore extends EventEmitter {
     try {
       raw = fs.readFileSync(full, 'utf8');
     } catch {
-      // May have been compacted away by another peer; ignore gracefully
       this.processedFiles.add(filename);
       return false;
     }
@@ -608,7 +1320,6 @@ export class CatalogStore extends EventEmitter {
     try {
       op = JSON.parse(raw) as CatalogOp;
     } catch {
-      // Ignore corrupt/incomplete op file
       return false;
     }
 
@@ -619,7 +1330,10 @@ export class CatalogStore extends EventEmitter {
     if (!op || !op.opId || this.appliedOpIds.has(op.opId)) {
       return false;
     }
-    this.rawState = applyOp(this.rawState, op);
+    if (this.storageFormat === 'v2_sharded') {
+      this.pendingOps.push(op);
+    }
+    this.applyOpToLoadedStates(op);
     this.appliedOpIds.add(op.opId);
     return true;
   }
@@ -648,11 +1362,20 @@ export class CatalogStore extends EventEmitter {
 
     if (type === 'ITEM_PATCH' && p.patch && typeof p.patch === 'object') {
       const itemId = String(p.itemId ?? '');
+      const patch = { ...(p.patch as Record<string, unknown>) };
+      const hasPathChange =
+        typeof patch.filePath === 'string' ||
+        (patch.metadata &&
+          typeof patch.metadata === 'object' &&
+          (typeof (patch.metadata as Record<string, unknown>).sidecarPath === 'string' ||
+            typeof (patch.metadata as Record<string, unknown>).sidecarPdfPath === 'string'));
+      if (hasPathChange && itemId && !this.rawState.items[itemId]) {
+        this.ensureAllChannelsLoaded(false);
+      }
       const existingRaw = this.rawState.items[itemId];
       const allowSibling = Boolean(
         existingRaw && isPortableToken(existingRaw.filePath) && existingRaw.filePath.includes('..')
       );
-      const patch = { ...(p.patch as Record<string, unknown>) };
       if (typeof patch.filePath === 'string') {
         patch.filePath = this.dehydratePathForStorage(patch.filePath, allowSibling);
       }
@@ -830,25 +1553,178 @@ export class CatalogStore extends EventEmitter {
 
     try {
       this.sync(true);
+      this.ensureAllChannelsLoaded(true);
+
       const opsDir = path.join(this.catalogPath, 'ops');
-      const snapshotFile = path.join(this.catalogPath, 'snapshot.json');
+      const channelsDir = path.join(this.catalogPath, 'channels');
+      const searchTextDir = path.join(this.catalogPath, 'search-text');
+      const manifestFile = path.join(this.catalogPath, 'manifest.json');
+      const legacySnapshotFile = path.join(this.catalogPath, 'snapshot.json');
+      fs.mkdirSync(channelsDir, { recursive: true });
+      fs.mkdirSync(searchTextDir, { recursive: true });
+
       const opFiles = fs.existsSync(opsDir)
         ? fs.readdirSync(opsDir).filter((f) => f.endsWith('.json') && !f.startsWith('.tmp_')).sort()
         : [];
 
       const now = Date.now();
+      const nowIso = new Date(now).toISOString();
       const graceMs = force ? 1000 : OP_GRACE_WINDOW_MS;
       const compactedState = this.rawState;
       const compactedAppliedIds = Array.from(this.appliedOpIds);
 
-      const snapshot: SnapshotFile = {
-        schemaVersion: 1,
-        compactedAt: new Date().toISOString(),
-        appliedOpIds: compactedAppliedIds,
-        state: compactedState,
-      };
-      this.writeAtomicText(snapshotFile, JSON.stringify(snapshot, null, 2));
+      // Bucket items, comments, and search text by channelId
+      const itemsByChannel = new Map<string, Record<string, ContentItem>>();
+      const commentsByChannel = new Map<string, Record<string, CommentItem[]>>();
+      const searchTextsByChannel = new Map<string, Record<string, SearchTextEntry>>();
 
+      for (const cid of Object.keys(compactedState.channels)) {
+        itemsByChannel.set(cid, {});
+        commentsByChannel.set(cid, {});
+        searchTextsByChannel.set(cid, {});
+      }
+
+      for (const [id, rawItem] of Object.entries(compactedState.items)) {
+        if (!rawItem) continue;
+        const cid = rawItem.channelId;
+        if (!itemsByChannel.has(cid)) continue;
+        const stripped = this.extractItemSearchText(rawItem);
+        itemsByChannel.get(cid)![id] = stripped;
+
+        const cmts = compactedState.comments[id];
+        if (cmts && cmts.length > 0) {
+          commentsByChannel.get(cid)![id] = cmts;
+        }
+        const stEntry = this.searchTexts.get(id);
+        if (stEntry && stEntry.text) {
+          searchTextsByChannel.get(cid)![id] = stEntry;
+        }
+      }
+
+      const activeSafeFiles = new Set<string>();
+      const activeSearchFiles = new Set<string>();
+      const nextChannelStats: Record<string, ChannelStats> = {};
+
+      // 1. Write per-channel shards and search-text shards first (before manifest commit)
+      for (const cid of Object.keys(compactedState.channels)) {
+        const safeName = this.safeShardFileName(cid);
+        const shardFileName = `${safeName}.json`;
+        activeSafeFiles.add(shardFileName);
+
+        const chItems = itemsByChannel.get(cid) ?? {};
+        const chComments = commentsByChannel.get(cid) ?? {};
+        const shardPayload: ChannelShardFile = {
+          schemaVersion: 2,
+          channelId: cid,
+          compactedAt: nowIso,
+          items: chItems,
+          comments: chComments,
+        };
+        const shardPath = path.join(channelsDir, shardFileName);
+        const shardJson = JSON.stringify(shardPayload);
+        this.writeAtomicText(shardPath, shardJson);
+        this.writeLocalShardCache(shardPath, `ch_${safeName}`, shardJson);
+
+        const chSearchTexts = searchTextsByChannel.get(cid) ?? {};
+        const stPath = path.join(searchTextDir, shardFileName);
+        if (Object.keys(chSearchTexts).length > 0) {
+          activeSearchFiles.add(shardFileName);
+          const stPayload: SearchTextShardFile = {
+            schemaVersion: 2,
+            channelId: cid,
+            compactedAt: nowIso,
+            texts: chSearchTexts,
+          };
+          const stJson = JSON.stringify(stPayload);
+          this.writeAtomicText(stPath, stJson);
+          this.writeLocalShardCache(stPath, `st_${safeName}`, stJson);
+        } else if (fs.existsSync(stPath)) {
+          try {
+            fs.unlinkSync(stPath);
+          } catch {
+            // ignore
+          }
+        }
+
+        // Compute channel stats
+        let itemCount = 0;
+        let brokenCount = 0;
+        let flaggedCount = 0;
+        const tagKeys = new Set<string>();
+        for (const it of Object.values(chItems)) {
+          itemCount += 1;
+          if (it.status === 'broken_path') brokenCount += 1;
+          if (it.isFlagged) flaggedCount += 1;
+          for (const [k, vals] of Object.entries(it.tags ?? {})) {
+            if (vals && vals.length > 0) tagKeys.add(k);
+          }
+        }
+        nextChannelStats[cid] = {
+          itemCount,
+          tagKeys: Array.from(tagKeys).sort((a, b) => a.localeCompare(b)),
+          brokenCount,
+          flaggedCount,
+        };
+      }
+
+      const portabilityStats = computePortabilityStats(compactedState);
+
+      // 2. Commit manifest.json LAST atomically so concurrent SMB readers never observe torn shards
+      const manifest: ManifestFile = {
+        schemaVersion: 2,
+        compactedAt: nowIso,
+        appliedOpIds: compactedAppliedIds,
+        catalogId: compactedState.catalogId,
+        catalogName: compactedState.catalogName,
+        channels: compactedState.channels,
+        channelGroups: compactedState.channelGroups,
+        palettes: compactedState.palettes,
+        relatedCategories: compactedState.relatedCategories,
+        relatedLinks: compactedState.relatedLinks,
+        streamRules: compactedState.streamRules,
+        channelStats: nextChannelStats,
+        portabilityStats,
+      };
+      const manifestJson = JSON.stringify(manifest, null, 2);
+      this.writeAtomicText(manifestFile, manifestJson);
+      this.writeLocalShardCache(manifestFile, 'manifest', manifestJson);
+
+      // 3. Clean up orphaned channel/search-text shards & superseded legacy v1 snapshot.json
+      try {
+        for (const f of fs.readdirSync(channelsDir)) {
+          if (f.endsWith('.json') && !f.startsWith('.tmp_') && !activeSafeFiles.has(f)) {
+            try {
+              fs.unlinkSync(path.join(channelsDir, f));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        for (const f of fs.readdirSync(searchTextDir)) {
+          if (f.endsWith('.json') && !f.startsWith('.tmp_') && !activeSearchFiles.has(f)) {
+            try {
+              fs.unlinkSync(path.join(searchTextDir, f));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+      if (fs.existsSync(legacySnapshotFile)) {
+        try {
+          fs.unlinkSync(legacySnapshotFile);
+        } catch {
+          // ignore
+        }
+      }
+
+      // 4. Delete op files past grace window
       let removed = 0;
       let remaining = 0;
       for (const file of opFiles) {
@@ -950,9 +1826,30 @@ export class CatalogStore extends EventEmitter {
 
   public exportBackup(): { exportedAt: string; catalogState: CatalogState; personalPalettes: Palette[] } {
     this.sync();
+    this.ensureAllChannelsLoaded(true);
+    const itemsWithText: Record<string, ContentItem> = {};
+    for (const [id, item] of Object.entries(this.rawState.items)) {
+      const st = this.searchTexts.get(id);
+      if (st && st.text) {
+        itemsWithText[id] = {
+          ...item,
+          metadata: {
+            ...item.metadata,
+            extractedText: st.text,
+            ...(st.source ? { extractedTextSource: st.source } : {}),
+            ...(st.signature ? { extractedTextSignature: st.signature } : {}),
+          },
+        };
+      } else {
+        itemsWithText[id] = item;
+      }
+    }
     return {
       exportedAt: new Date().toISOString(),
-      catalogState: this.rawState,
+      catalogState: {
+        ...this.rawState,
+        items: itemsWithText,
+      },
       personalPalettes: this.getPersonalPalettes(),
     };
   }
@@ -966,10 +1863,11 @@ export class CatalogStore extends EventEmitter {
     }
     if (backup.catalogState) {
       const incoming = backup.catalogState;
+      const manifestFile = path.join(this.catalogPath, 'manifest.json');
       const snapshotFile = path.join(this.catalogPath, 'snapshot.json');
       const opsDir = path.join(this.catalogPath, 'ops');
 
-      // Clear existing ops and replace snapshot atomically
+      // Clear existing ops and stale v2 manifest, write snapshot, sync, and compact directly to v2 sharded
       if (fs.existsSync(opsDir)) {
         for (const f of fs.readdirSync(opsDir)) {
           if (f.endsWith('.json')) {
@@ -979,6 +1877,13 @@ export class CatalogStore extends EventEmitter {
               // ignore
             }
           }
+        }
+      }
+      if (fs.existsSync(manifestFile)) {
+        try {
+          fs.unlinkSync(manifestFile);
+        } catch {
+          // ignore
         }
       }
 
@@ -993,6 +1898,7 @@ export class CatalogStore extends EventEmitter {
       };
       this.writeAtomicText(snapshotFile, JSON.stringify(snap, null, 2));
       this.sync(true);
+      this.compact(true);
     }
     if (Array.isArray(backup.personalPalettes)) {
       this.savePersonalPalettes(backup.personalPalettes);
