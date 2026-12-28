@@ -56,7 +56,7 @@ function Get-ItemSearchHaystack {
     if ($meta -is [System.Collections.IDictionary]) {
         foreach ($mk in @(
             'revitVersion', 'revitFamily', 'revitType', 'revitSheetNumber', 'revitSheetName',
-            'revitCategory', 'revitManufacturer', 'revitModel', 'revitDescription', 'revitHostType',
+            'revitCategory', 'revitRawCategory', 'revitManufacturer', 'revitModel', 'revitDescription', 'revitHostType',
             'revitAssemblyCode', 'revitKeynote', 'revitOmniClass', 'dwgVersion', 'skpVersion', 'rhinoVersion'
         )) {
             $mv = $meta[$mk]
@@ -122,12 +122,34 @@ function Get-ItemSortKey {
     return ([string]$Item['displayName']).ToLowerInvariant()
 }
 
+function Get-NaturalSortKey {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $low = $Text.ToLowerInvariant()
+    return [regex]::Replace($low, '\d+', { param($m) $m.Value.PadLeft(10, '0') })
+}
+
+function Test-TagValueMatch {
+    param([string]$ItemValLower, [string]$ReqValLower)
+    if ($ItemValLower -eq $ReqValLower) { return $true }
+    if ($ItemValLower.StartsWith($ReqValLower + ' > ')) { return $true }
+    return $false
+}
+
 function Get-ChannelFacetsFromItems {
     param(
-        [System.Collections.ArrayList]$Items,
+        $Items,
         $TagOrder,
         $HiddenKeys
     )
+    $facets = New-Object System.Collections.ArrayList
+    if ($null -eq $Items) { return ,$facets }
+    if ($Items -is [System.Collections.IDictionary]) {
+        $itemList = @($Items)
+    } else {
+        $itemList = $Items
+    }
+
     $hiddenSet = @{}
     if ($null -ne $HiddenKeys -and $HiddenKeys -is [System.Collections.IEnumerable] -and -not ($HiddenKeys -is [string])) {
         foreach ($hk in $HiddenKeys) {
@@ -137,7 +159,8 @@ function Get-ChannelFacetsFromItems {
 
     $keyMap = @{}
     $hasHidden = ($hiddenSet.Count -gt 0)
-    foreach ($item in $Items) {
+    foreach ($item in $itemList) {
+        if (-not ($item -is [System.Collections.IDictionary])) { continue }
         $tagsObj = $item['tags']
         if (-not ($tagsObj -is [System.Collections.IDictionary])) { continue }
         foreach ($k in $tagsObj.psbase.Keys) {
@@ -191,7 +214,6 @@ function Get-ChannelFacetsFromItems {
         [Array]::Sort($keySortArr, $keyArr, [System.StringComparer]::Ordinal)
     }
 
-    $facets = New-Object System.Collections.ArrayList
     foreach ($kStr in $keyArr) {
         $valMap = $keyMap[$kStr]
         $vCount = $valMap.Count
@@ -200,9 +222,9 @@ function Get-ChannelFacetsFromItems {
         $vi = 0
         foreach ($vk in $valMap.psbase.Keys) {
             $cnt = [int]$valMap[$vk]
-            $invCnt = (9999999 - $cnt).ToString('0000000')
-            $vSortKeys[$vi] = "${invCnt}|$(([string]$vk).ToLowerInvariant())"
-            $vEntries[$vi] = @{ value = [string]$vk; count = $cnt }
+            $vStr = [string]$vk
+            $vSortKeys[$vi] = Get-NaturalSortKey $vStr
+            $vEntries[$vi] = @{ value = $vStr; count = $cnt }
             $vi++
         }
         if ($vCount -gt 1) {
@@ -242,6 +264,7 @@ function Invoke-QueryCatalogItems {
     $includeFacets = [bool]$Params['includeFacets']
     $includeKeyCards = [bool]$Params['includeKeyCards']
     $keyCardKey = if ($Params['keyCardKey']) { [string]$Params['keyCardKey'] } else { '' }
+    $keyCardPrefix = if ($Params['keyCardPrefix']) { ([string]$Params['keyCardPrefix']).Trim() } else { '' }
     $includeMatchedIds = [bool]$Params['includeMatchedIds']
 
     # Direct itemIds lookup (e.g. Palettes, Related links)
@@ -377,23 +400,30 @@ function Invoke-QueryCatalogItems {
             $passesTags = $true
             foreach ($tf in $activeTagFilters) {
                 $tk = [string]$tf['key']
-                $itemValSet = @{}
+                $itemValsLower = New-Object System.Collections.ArrayList
                 if (($itTags -is [System.Collections.IDictionary]) -and $itTags.ContainsKey($tk)) {
                     $rawIvs = $itTags[$tk]
                     if ($rawIvs -is [System.Collections.IEnumerable] -and -not ($rawIvs -is [string])) {
-                        foreach ($iv in $rawIvs) { $itemValSet[([string]$iv).ToLowerInvariant()] = $true }
+                        foreach ($iv in $rawIvs) { [void]$itemValsLower.Add(([string]$iv).ToLowerInvariant()) }
                     } elseif ($null -ne $rawIvs) {
-                        $itemValSet[([string]$rawIvs).ToLowerInvariant()] = $true
+                        [void]$itemValsLower.Add(([string]$rawIvs).ToLowerInvariant())
                     }
                 }
                 if ($tf['mode'] -eq 'AND') {
                     foreach ($rv in $tf['vals']) {
-                        if (-not $itemValSet.ContainsKey($rv)) { $passesTags = $false; break }
+                        $hitVal = $false
+                        foreach ($ivLow in $itemValsLower) {
+                            if (Test-TagValueMatch -ItemValLower $ivLow -ReqValLower $rv) { $hitVal = $true; break }
+                        }
+                        if (-not $hitVal) { $passesTags = $false; break }
                     }
                 } else {
                     $anyHit = $false
                     foreach ($rv in $tf['vals']) {
-                        if ($itemValSet.ContainsKey($rv)) { $anyHit = $true; break }
+                        foreach ($ivLow in $itemValsLower) {
+                            if (Test-TagValueMatch -ItemValLower $ivLow -ReqValLower $rv) { $anyHit = $true; break }
+                        }
+                        if ($anyHit) { break }
                     }
                     if (-not $anyHit) { $passesTags = $false }
                 }
@@ -476,28 +506,70 @@ function Invoke-QueryCatalogItems {
 
     $swFacets = [System.Diagnostics.Stopwatch]::StartNew()
     if ($includeFacets) {
-        $chObj = if ($channelId -and $Ctx.State['channels'].ContainsKey($channelId)) { $Ctx.State['channels'][$channelId] } else { $null }
-        $tagOrder = if ($null -ne $chObj) { $chObj['tagOrder'] } else { $null }
-        $hiddenKeys = if ($null -ne $chObj) { $chObj['hiddenTagKeys'] } else { $null }
-        $facetPool = if ($matched.Count -gt 0) { $matched } else { $channelAllItems }
+        if ($channelId -and $Ctx.State['channels'].ContainsKey($channelId)) { $chObj = $Ctx.State['channels'][$channelId] } else { $chObj = $null }
+        if ($null -ne $chObj) { $tagOrder = $chObj['tagOrder'] } else { $tagOrder = $null }
+        if ($null -ne $chObj) { $hiddenKeys = $chObj['hiddenTagKeys'] } else { $hiddenKeys = $null }
+        if ($matched.Count -gt 0) { $facetPool = $matched } else { $facetPool = $channelAllItems }
         $resp['facets'] = Get-ChannelFacetsFromItems -Items $facetPool -TagOrder $tagOrder -HiddenKeys $hiddenKeys
     }
 
     if ($includeKeyCards -and $keyCardKey) {
         $kcCounts = @{}
+        $kcLabels = @{}
+        $kcHasChildren = @{}
+        $prefixLow = $keyCardPrefix.ToLowerInvariant()
+        $prefixSep = if ($prefixLow) { $prefixLow + ' > ' } else { '' }
         foreach ($it in $matched) {
             if (($it['tags'] -is [System.Collections.IDictionary]) -and $it['tags'].ContainsKey($keyCardKey)) {
                 $kVals = $it['tags'][$keyCardKey]
+                $valItems = New-Object System.Collections.ArrayList
                 if ($kVals -is [System.Collections.IEnumerable] -and -not ($kVals -is [string])) {
-                    foreach ($v in $kVals) {
-                        $vs = [string]$v
-                        if ($kcCounts.ContainsKey($vs)) { $kcCounts[$vs] = [int]$kcCounts[$vs] + 1 }
-                        else { $kcCounts[$vs] = 1 }
-                    }
+                    foreach ($v in $kVals) { if ($null -ne $v) { [void]$valItems.Add(([string]$v).Trim()) } }
                 } elseif ($null -ne $kVals) {
-                    $vs = [string]$kVals
-                    if ($kcCounts.ContainsKey($vs)) { $kcCounts[$vs] = [int]$kcCounts[$vs] + 1 }
-                    else { $kcCounts[$vs] = 1 }
+                    [void]$valItems.Add(([string]$kVals).Trim())
+                }
+                $seenBuckets = @{}
+                foreach ($vs in $valItems) {
+                    if (-not $vs) { continue }
+                    $seg = ''
+                    $bucketVal = ''
+                    $hasChild = $false
+                    if (-not $prefixLow) {
+                        $sepIdx = $vs.IndexOf(' > ')
+                        if ($sepIdx -ge 0) {
+                            $seg = $vs.Substring(0, $sepIdx).Trim()
+                            $bucketVal = $seg
+                            $hasChild = $true
+                        } else {
+                            $seg = $vs
+                            $bucketVal = $vs
+                            $hasChild = $false
+                        }
+                    } else {
+                        $vsLow = $vs.ToLowerInvariant()
+                        if (-not $vsLow.StartsWith($prefixSep)) { continue }
+                        $rem = $vs.Substring($keyCardPrefix.Length + 3).Trim()
+                        if (-not $rem) { continue }
+                        $sepIdx = $rem.IndexOf(' > ')
+                        if ($sepIdx -ge 0) {
+                            $seg = $rem.Substring(0, $sepIdx).Trim()
+                            $bucketVal = $keyCardPrefix + ' > ' + $seg
+                            $hasChild = $true
+                        } else {
+                            $seg = $rem
+                            $bucketVal = $keyCardPrefix + ' > ' + $rem
+                            $hasChild = $false
+                        }
+                    }
+                    if (-not $bucketVal) { continue }
+                    if ($hasChild) { $kcHasChildren[$bucketVal] = $true }
+                    elseif (-not $kcHasChildren.ContainsKey($bucketVal)) { $kcHasChildren[$bucketVal] = $false }
+                    if (-not $kcLabels.ContainsKey($bucketVal)) { $kcLabels[$bucketVal] = $seg }
+                    if (-not $seenBuckets.ContainsKey($bucketVal)) {
+                        $seenBuckets[$bucketVal] = $true
+                        if ($kcCounts.ContainsKey($bucketVal)) { $kcCounts[$bucketVal] = [int]$kcCounts[$bucketVal] + 1 }
+                        else { $kcCounts[$bucketVal] = 1 }
+                    }
                 }
             }
         }
@@ -506,8 +578,14 @@ function Invoke-QueryCatalogItems {
         $kcArr = New-Object object[] $kcN
         $ki = 0
         foreach ($kv in $kcCounts.psbase.Keys) {
-            $kcSort[$ki] = ([string]$kv).ToLowerInvariant()
-            $kcArr[$ki] = @{ value = [string]$kv; count = [int]$kcCounts[$kv] }
+            $kvStr = [string]$kv
+            $kcSort[$ki] = Get-NaturalSortKey ([string]$kcLabels[$kvStr])
+            $kcArr[$ki] = @{
+                value       = $kvStr
+                label       = [string]$kcLabels[$kvStr]
+                count       = [int]$kcCounts[$kvStr]
+                hasChildren = [bool]$kcHasChildren[$kvStr]
+            }
             $ki++
         }
         if ($kcN -gt 1) { [Array]::Sort($kcSort, $kcArr, [System.StringComparer]::Ordinal) }

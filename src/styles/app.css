@@ -720,6 +720,68 @@ a {
   background: var(--bg-surface-hover);
 }
 
+.facet-menu-search {
+  width: 100%;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  outline: none;
+}
+
+.facet-menu-search:focus {
+  border-color: var(--accent-primary);
+}
+
+.facet-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.facet-tree-row:hover {
+  background: var(--bg-surface-hover);
+}
+
+.facet-tree-row .facet-option {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px 5px 2px;
+}
+
+.facet-tree-row .facet-option:hover {
+  background: transparent;
+}
+
+.facet-tree-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+
+.facet-tree-chevron:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-active, var(--bg-surface-hover));
+}
+
+.facet-tree-spacer {
+  width: 18px;
+  flex-shrink: 0;
+}
+
 /* Content Grid & Cards */
 .content-grid {
   display: grid;

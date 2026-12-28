@@ -5,6 +5,7 @@ import {
   BookmarkPlus,
   Check,
   ChevronDown,
+  ChevronRight,
   Download,
   Flag,
   FolderPlus,
@@ -17,7 +18,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
-import type { ContentItem, KeyCardStatBucket, QueryFacetGroup } from '../types/catalog';
+import type { ContentItem, KeyCardStatBucket, QueryFacetGroup, QueryFacetValue } from '../types/catalog';
 import type { SortField } from '../utils/searchEngine';
 import { ContextMenu, type ContextMenuState } from './ContextMenu';
 import {
@@ -26,10 +27,90 @@ import {
   BulkTagModal,
   IndexFolderModal,
 } from './IndexAndUrlModals';
-import { KeyCardsSection } from './KeyCardsSection';
+import { KeyCardsSection, type ActiveKeyCardTarget } from './KeyCardsSection';
 import { VirtualizedContentGrid } from './VirtualizedContentGrid';
 
 const PAGE_LIMIT = 120;
+
+interface FacetTreeNode {
+  fullPath: string;
+  label: string;
+  depth: number;
+  directCount: number;
+  totalCount: number;
+  children: FacetTreeNode[];
+}
+
+function buildFacetTree(
+  values: QueryFacetValue[],
+  sortMode: 'alpha' | 'count'
+): FacetTreeNode[] {
+  const nodeMap = new Map<string, FacetTreeNode>();
+  const roots: FacetTreeNode[] = [];
+
+  for (const item of values) {
+    const parts = item.value.split(' > ').map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 0) continue;
+    let currentPath = '';
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      currentPath = i === 0 ? seg : `${currentPath} > ${seg}`;
+      let node = nodeMap.get(currentPath);
+      if (!node) {
+        node = {
+          fullPath: currentPath,
+          label: seg,
+          depth: i,
+          directCount: 0,
+          totalCount: 0,
+          children: [],
+        };
+        nodeMap.set(currentPath, node);
+        if (i === 0) {
+          roots.push(node);
+        } else {
+          const parentPath = parts.slice(0, i).join(' > ');
+          nodeMap.get(parentPath)?.children.push(node);
+        }
+      }
+      node.totalCount += item.count;
+      if (i === parts.length - 1) {
+        node.directCount += item.count;
+      }
+    }
+  }
+
+  const sortNodes = (nodes: FacetTreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (sortMode === 'count') {
+        const diff = b.totalCount - a.totalCount;
+        if (diff !== 0) return diff;
+      }
+      return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
+    });
+    for (const n of nodes) {
+      if (n.children.length > 0) sortNodes(n.children);
+    }
+  };
+  sortNodes(roots);
+  return roots;
+}
+
+function filterFacetTree(nodes: FacetTreeNode[], queryLow: string): FacetTreeNode[] {
+  if (!queryLow) return nodes;
+  const out: FacetTreeNode[] = [];
+  for (const n of nodes) {
+    const filteredChildren = filterFacetTree(n.children, queryLow);
+    if (
+      n.label.toLowerCase().includes(queryLow) ||
+      n.fullPath.toLowerCase().includes(queryLow) ||
+      filteredChildren.length > 0
+    ) {
+      out.push({ ...n, children: filteredChildren });
+    }
+  }
+  return out;
+}
 
 export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const catalog = useAppStore((s) => s.catalog);
@@ -68,6 +149,10 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const setPendingIndexFolder = useAppStore((s) => s.setPendingIndexFolder);
 
   const [openFacetKey, setOpenFacetKey] = useState<string | null>(null);
+  const [facetSortMode, setFacetSortMode] = useState<'alpha' | 'count'>('alpha');
+  const [facetSearch, setFacetSearch] = useState('');
+  const [expandedTreeNodes, setExpandedTreeNodes] = useState<Record<string, boolean>>({});
+  const [exhaustedKeyPrefixes, setExhaustedKeyPrefixes] = useState<Record<string, boolean>>({});
   const [showAllFacets, setShowAllFacets] = useState(false);
   const [showIndexModal, setShowIndexModal] = useState(false);
   const [autoIndexConfig, setAutoIndexConfig] = useState<{ initialPath: string; autoStart: boolean } | null>(null);
@@ -90,6 +175,14 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const channel = catalog.channels[channelId];
 
   useEffect(() => {
+    setExhaustedKeyPrefixes({});
+  }, [channelId, catalogVersion]);
+
+  useEffect(() => {
+    setFacetSearch('');
+  }, [openFacetKey]);
+
+  useEffect(() => {
     if (pendingIndexFolder && pendingIndexFolder.channelId === channelId) {
       setAutoIndexConfig({ initialPath: pendingIndexFolder.folderPath, autoStart: true });
       setShowIndexModal(true);
@@ -107,12 +200,29 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
   const setSearchScopeChannelId = useAppStore((s) => s.setSearchScopeChannelId);
   const isCrossChannelSearch = Boolean(searchQuery.trim()) && searchScopeChannelId === null;
 
-  const activeKeyCardKey = useMemo(() => {
+  const activeKeyCard: ActiveKeyCardTarget | null = useMemo(() => {
     if (!channel?.keyCardConfig?.enabled) return null;
     const keys = Array.isArray(channel.keyCardConfig.keys) ? channel.keyCardConfig.keys : [];
-    const used = new Set(keyCardPath.map((k) => k.key));
-    return keys.find((k) => !used.has(k)) ?? null;
-  }, [channel, keyCardPath]);
+    const depths = channel.keyCardConfig.treeDepthByKey ?? {};
+    for (const k of keys) {
+      const maxDepth = Math.max(1, Math.min(5, Number(depths[k] ?? 1) || 1));
+      const stepsForKey = keyCardPath.filter((p) => p.key === k);
+      if (stepsForKey.length === 0) {
+        return { key: k, prefix: '', depth: 1, maxDepth };
+      }
+      if (stepsForKey.length < maxDepth) {
+        const lastPrefix = stepsForKey[stepsForKey.length - 1].value;
+        const exhKey = `${k}|${lastPrefix}`;
+        if (!exhaustedKeyPrefixes[exhKey]) {
+          return { key: k, prefix: lastPrefix, depth: stepsForKey.length + 1, maxDepth };
+        }
+      }
+    }
+    return null;
+  }, [channel, keyCardPath, exhaustedKeyPrefixes]);
+
+  const activeKeyCardKey = activeKeyCard?.key ?? null;
+  const activeKeyCardPrefix = activeKeyCard?.prefix ?? '';
 
   const buildQueryPayload = useCallback(
     (offset: number, firstPage: boolean) => ({
@@ -131,6 +241,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
       includeFacets: firstPage,
       includeKeyCards: firstPage && Boolean(activeKeyCardKey),
       keyCardKey: activeKeyCardKey,
+      keyCardPrefix: activeKeyCardPrefix || undefined,
       includeMatchedIds: firstPage,
     }),
     [
@@ -146,6 +257,7 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
       sortBy,
       sortDir,
       activeKeyCardKey,
+      activeKeyCardPrefix,
     ]
   );
 
@@ -165,15 +277,26 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
         setHasMore(res.hasMore);
         setMatchedIds(res.matchedIds ?? res.items.map((i) => i.id));
         if (res.facets) setFacets(res.facets);
+        if (
+          activeKeyCardKey &&
+          activeKeyCardPrefix &&
+          Array.isArray(res.keyCardStats) &&
+          res.keyCardStats.length === 0
+        ) {
+          const exhKey = `${activeKeyCardKey}|${activeKeyCardPrefix}`;
+          setExhaustedKeyPrefixes((prev) => (prev[exhKey] ? prev : { ...prev, [exhKey]: true }));
+        }
         setKeyCardStats(res.keyCardStats);
-      } catch {
-        // ignore transient error
+      } catch (err) {
+        if (seq === querySeqRef.current) {
+          addToast(`Query failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+        }
       } finally {
         if (seq === querySeqRef.current) setQueryLoading(false);
       }
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [channel, catalogVersion, buildQueryPayload, searchQuery, mergeItemsIntoCache]);
+  }, [channel, catalogVersion, buildQueryPayload, searchQuery, mergeItemsIntoCache, activeKeyCardKey, activeKeyCardPrefix, addToast]);
 
   const loadMore = useCallback(async () => {
     if (!channel || !hasMore || loadingMore) return;
@@ -294,7 +417,12 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
       </div>
 
       {/* Dynamic 16:9 Key Cards Drill-Down */}
-      <KeyCardsSection channel={channel} scopedItems={filteredItems} keyCardStats={keyCardStats} />
+      <KeyCardsSection
+        channel={channel}
+        scopedItems={filteredItems}
+        keyCardStats={keyCardStats}
+        activeKeyCard={activeKeyCard}
+      />
 
       {/* Faceted Filter Bar + View Controls */}
       <div className="facets-bar">
@@ -303,6 +431,107 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
         {(showAllFacets ? facets : facets.slice(0, 8)).map((facet) => {
           const activeVals = tagFilters[facet.key] ?? [];
           const mode = tagMatchMode[facet.key] ?? 'OR';
+          const isHierarchical = facet.values.some((v) => v.value.includes(' > '));
+          const showSearch = isHierarchical || facet.values.length >= 10;
+          const qLow = facetSearch.trim().toLowerCase();
+
+          const flatValues = (() => {
+            const base = qLow
+              ? facet.values.filter((v) => v.value.toLowerCase().includes(qLow))
+              : facet.values;
+            return [...base].sort((a, b) => {
+              if (facetSortMode === 'count') {
+                const diff = b.count - a.count;
+                if (diff !== 0) return diff;
+              }
+              return a.value.localeCompare(b.value, undefined, { numeric: true, sensitivity: 'base' });
+            });
+          })();
+
+          const treeRoots = isHierarchical
+            ? filterFacetTree(buildFacetTree(facet.values, facetSortMode), qLow)
+            : [];
+
+          const activeValsLow = activeVals.map((av) => av.toLowerCase());
+          const renderTreeNodes = (nodes: FacetTreeNode[]): React.ReactNode =>
+            nodes.map((node) => {
+              const hasChildren = node.children.length > 0;
+              const nodeKey = `${facet.key}::${node.fullPath}`;
+              const nodeLow = node.fullPath.toLowerCase();
+              const hasActiveDescendant = activeValsLow.some((av) =>
+                av.startsWith(`${nodeLow} > `)
+              );
+              const isExpanded =
+                Boolean(expandedTreeNodes[nodeKey]) ||
+                Boolean(qLow) ||
+                hasActiveDescendant;
+              const checked = activeVals.includes(node.fullPath);
+
+              return (
+                <React.Fragment key={node.fullPath}>
+                  <div
+                    className="facet-tree-row"
+                    style={{ paddingLeft: node.depth * 14 }}
+                  >
+                    {hasChildren ? (
+                      <button
+                        type="button"
+                        className="facet-tree-chevron"
+                        aria-label={isExpanded ? `Collapse ${node.label}` : `Expand ${node.label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedTreeNodes((prev) => ({
+                            ...prev,
+                            [nodeKey]: !isExpanded,
+                          }));
+                        }}
+                      >
+                        {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      </button>
+                    ) : (
+                      <span className="facet-tree-spacer" />
+                    )}
+                    <button
+                      type="button"
+                      className="facet-option"
+                      onClick={() => toggleTagFilter(facet.key, node.fullPath)}
+                      title={node.fullPath}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <span
+                          style={{
+                            width: 14,
+                            height: 14,
+                            flexShrink: 0,
+                            borderRadius: 3,
+                            border: '1px solid var(--border-strong)',
+                            background: checked
+                              ? 'var(--accent-primary)'
+                              : hasActiveDescendant
+                                ? 'var(--accent-primary-soft)'
+                                : 'transparent',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: '#fff',
+                          }}
+                        >
+                          {checked && <Check size={10} />}
+                        </span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {node.label}
+                        </span>
+                      </span>
+                      <span style={{ color: 'var(--text-muted)', fontSize: 11, flexShrink: 0 }}>
+                        {node.totalCount}
+                      </span>
+                    </button>
+                  </div>
+                  {hasChildren && isExpanded && renderTreeNodes(node.children)}
+                </React.Fragment>
+              );
+            });
+
           return (
             <div
               key={facet.key}
@@ -321,59 +550,100 @@ export const ChannelView: React.FC<{ channelId: string }> = ({ channelId }) => {
               </button>
 
               {openFacetKey === facet.key && (
-                <div className="facet-menu">
+                <div className="facet-menu" style={isHierarchical ? { minWidth: 270 } : undefined}>
                   <div
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
+                      gap: 6,
                       padding: '4px 6px 6px',
                       borderBottom: '1px solid var(--border-subtle)',
-                      marginBottom: 4,
+                      marginBottom: 6,
                       fontSize: 11,
                     }}
                   >
-                    <span style={{ color: 'var(--text-muted)' }}>Within key:</span>
                     <button
                       type="button"
                       className="btn btn-sm"
                       onClick={() => toggleKeyMatchMode(facet.key)}
+                      title="Toggle OR / AND matching within this filter key"
                     >
                       Mode: {mode}
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setFacetSortMode((m) => (m === 'alpha' ? 'count' : 'alpha'))
+                      }
+                      title="Switch between alphabetical (A-Z) and item-count sorting"
+                    >
+                      Sort: {facetSortMode === 'alpha' ? 'A–Z' : 'Count'}
+                    </button>
                   </div>
 
-                  {facet.values.map((v) => {
-                    const checked = activeVals.includes(v.value);
-                    return (
-                      <button
-                        key={v.value}
-                        type="button"
-                        className="facet-option"
-                        onClick={() => toggleTagFilter(facet.key, v.value)}
-                      >
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span
-                            style={{
-                              width: 14,
-                              height: 14,
-                              borderRadius: 3,
-                              border: '1px solid var(--border-strong)',
-                              background: checked ? 'var(--accent-primary)' : 'transparent',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              color: '#fff',
-                            }}
-                          >
-                            {checked && <Check size={10} />}
+                  {showSearch && (
+                    <input
+                      type="text"
+                      className="facet-menu-search"
+                      placeholder={`Filter ${facet.key}...`}
+                      value={facetSearch}
+                      onChange={(e) => setFacetSearch(e.target.value)}
+                      autoFocus
+                    />
+                  )}
+
+                  {isHierarchical ? (
+                    treeRoots.length > 0 ? (
+                      renderTreeNodes(treeRoots)
+                    ) : (
+                      <div style={{ padding: '6px 8px', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        No matching categories
+                      </div>
+                    )
+                  ) : flatValues.length > 0 ? (
+                    flatValues.map((v) => {
+                      const checked = activeVals.includes(v.value);
+                      return (
+                        <button
+                          key={v.value}
+                          type="button"
+                          className="facet-option"
+                          onClick={() => toggleTagFilter(facet.key, v.value)}
+                        >
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span
+                              style={{
+                                width: 14,
+                                height: 14,
+                                flexShrink: 0,
+                                borderRadius: 3,
+                                border: '1px solid var(--border-strong)',
+                                background: checked ? 'var(--accent-primary)' : 'transparent',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                color: '#fff',
+                              }}
+                            >
+                              {checked && <Check size={10} />}
+                            </span>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {v.value}
+                            </span>
                           </span>
-                          <span>{v.value}</span>
-                        </span>
-                        <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>{v.count}</span>
-                      </button>
-                    );
-                  })}
+                          <span style={{ color: 'var(--text-muted)', fontSize: 11, flexShrink: 0 }}>
+                            {v.count}
+                          </span>
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <div style={{ padding: '6px 8px', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      No matching values
+                    </div>
+                  )}
                 </div>
               )}
             </div>

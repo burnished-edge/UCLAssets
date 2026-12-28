@@ -81,6 +81,10 @@ export function applyOp(state: CatalogState, op: CatalogOp): CatalogState {
           enabled: Boolean(ch.keyCardConfig?.enabled),
           layout: ch.keyCardConfig?.layout === 'banner' ? 'banner' : 'grid',
           keys: Array.isArray(ch.keyCardConfig?.keys) ? ch.keyCardConfig.keys : [],
+          treeDepthByKey:
+            ch.keyCardConfig?.treeDepthByKey && typeof ch.keyCardConfig.treeDepthByKey === 'object'
+              ? ch.keyCardConfig.treeDepthByKey
+              : {},
           valueOverrides:
             ch.keyCardConfig?.valueOverrides && typeof ch.keyCardConfig.valueOverrides === 'object'
               ? ch.keyCardConfig.valueOverrides

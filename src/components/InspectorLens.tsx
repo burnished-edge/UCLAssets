@@ -221,7 +221,18 @@ export const InspectorLens: React.FC = () => {
   const metaRows: Array<[string, string | undefined]> = [
     ['Revit Version', item.metadata.revitVersion],
     ['Revit Build', item.metadata.revitBuild],
-    ['Revit Category', item.metadata.revitCategory],
+    [
+      'Revit Category',
+      item.metadata.revitCategory
+        ? (() => {
+            const raw = item.metadata.revitRawCategory?.trim();
+            const cat = item.metadata.revitCategory.trim();
+            if (!raw) return cat;
+            const lastSeg = cat.split(' > ').pop()?.trim() ?? cat;
+            return lastSeg.toLowerCase() === raw.toLowerCase() ? cat : `${cat} (${raw})`;
+          })()
+        : undefined,
+    ],
     ['Revit Family', item.metadata.revitFamily],
     ['Revit Type', item.metadata.revitType],
     ['Revit Types', item.metadata.revitTypes && item.metadata.revitTypes.length > 0 ? item.metadata.revitTypes.join(', ') : undefined],

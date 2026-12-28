@@ -170,8 +170,8 @@ describe('V2 Sharded Storage, Local SSD Cache, Lazy Loading & Backend Query Engi
     expect(browseDoors.matchedIds).toEqual(['door-2', 'door-1']);
     expect(browseDoors.facets?.some((f) => f.key === 'Material / Finish')).toBe(true);
     expect(browseDoors.keyCardStats).toEqual([
-      { value: '2024', count: 1 },
-      { value: '2025', count: 1 },
+      { value: '2024', label: '2024', count: 1, hasChildren: false },
+      { value: '2025', label: '2025', count: 1, hasChildren: false },
     ]);
 
     // Text search in ch-doors lazily loads search-text/ch-doors.json and matches extractedText

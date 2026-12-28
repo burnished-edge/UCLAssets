@@ -337,6 +337,27 @@ $script:ParallelAssetWorkerBlock = {
                                 if ($curSig -eq $prevSig) {
                                     $mClone = @{}
                                     foreach ($mk in $exMeta.psbase.Keys) { $mClone[$mk] = $exMeta[$mk] }
+                                    $wCustomMap = $null
+                                    if ($WorkerTax -is [System.Collections.IDictionary]) { $wCustomMap = $WorkerTax['revitCategoryMap'] }
+                                    if ($ext -eq 'rfa' -or $ext -eq 'rft') {
+                                        $rawCat = if ($mClone['revitRawCategory']) { [string]$mClone['revitRawCategory'] } elseif ($mClone['revitCategory']) { [string]$mClone['revitCategory'] } else { '' }
+                                        if ($rawCat) {
+                                            $normCat = Normalize-RevitCategory -RawCategory $rawCat -FileExtension $ext -FilePath $fp -CustomMap $wCustomMap
+                                            if ($normCat -and $normCat -ne $rawCat) {
+                                                $mClone['revitRawCategory'] = $rawCat
+                                                $mClone['revitCategory'] = $normCat
+                                            } elseif ($normCat) {
+                                                $mClone['revitCategory'] = $normCat
+                                            }
+                                        }
+                                    } elseif ($ext -eq 'rvt') {
+                                        if (Test-SystemFamilyRvt -FilePath $fp) {
+                                            $mClone['revitCategory'] = 'System Families'
+                                        } else {
+                                            if ($mClone.ContainsKey('revitCategory')) { $mClone.Remove('revitCategory') }
+                                            if ($mClone.ContainsKey('revitRawCategory')) { $mClone.Remove('revitRawCategory') }
+                                        }
+                                    }
                                     $extraMats = New-Object System.Collections.ArrayList
                                     if ($null -ne $dynNow -and $dynNow['materials']) {
                                         foreach ($dm in $dynNow['materials']) { [void]$extraMats.Add($dm) }

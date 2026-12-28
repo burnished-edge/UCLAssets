@@ -1272,6 +1272,32 @@ function Get-AssetMetadataAndThumb {
         }
         $baseSig = "$baseSig|dyn:$($dyn['mtimeTicks'])"
     }
+
+    # Canonical hierarchical Revit Category normalization (families only + System Families .rvt)
+    $customCatMap = $null
+    if ($Taxonomy -is [System.Collections.IDictionary]) { $customCatMap = $Taxonomy['revitCategoryMap'] }
+    if ($ext -eq 'rfa' -or $ext -eq 'rft') {
+        $rawCat = if ($meta['revitRawCategory']) { [string]$meta['revitRawCategory'] } elseif ($meta['revitCategory']) { [string]$meta['revitCategory'] } else { '' }
+        if ($rawCat) {
+            $normCat = Normalize-RevitCategory -RawCategory $rawCat -FileExtension $ext -FilePath $FilePath -CustomMap $customCatMap
+            if ($normCat -and $normCat -ne $rawCat) {
+                $meta['revitRawCategory'] = $rawCat
+                $meta['revitCategory'] = $normCat
+            } elseif ($normCat) {
+                $meta['revitCategory'] = $normCat
+            }
+        }
+    } elseif ($ext -eq 'rvt') {
+        if (Test-SystemFamilyRvt -FilePath $FilePath) {
+            $meta['revitCategory'] = 'System Families'
+        } else {
+            if ($meta.ContainsKey('revitCategory')) { $meta.Remove('revitCategory') }
+            if ($meta.ContainsKey('revitRawCategory')) { $meta.Remove('revitRawCategory') }
+        }
+    } elseif ($meta.ContainsKey('revitCategory')) {
+        $meta.Remove('revitCategory')
+        if ($meta.ContainsKey('revitRawCategory')) { $meta.Remove('revitRawCategory') }
+    }
     $swParse.Stop()
 
     # 4-Tier JPEG thumbnail pipeline (skipped completely during fast re-tagging)

@@ -2,9 +2,31 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderOpen, FolderPlus, Layers, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { api, withTokenQuery } from '../api/client';
-import { getSortedChannels, useAppStore } from '../store/useAppStore';
+import { getSortedChannels, useAppStore, type ChannelSortField } from '../store/useAppStore';
 import type { Channel, ContentItem } from '../types/catalog';
 import { VirtualizedContentGrid } from './VirtualizedContentGrid';
+
+const CHANNEL_SORT_STORAGE_BY = 'uclassets.channelSortBy';
+const CHANNEL_SORT_STORAGE_DIR = 'uclassets.channelSortDir';
+const VALID_CHANNEL_SORTS = new Set<ChannelSortField>([
+  'name',
+  'modified',
+  'count',
+  'created',
+  'attention',
+]);
+
+function readInitialChannelSort(): { by: ChannelSortField; dir: 'asc' | 'desc' } {
+  try {
+    const rawBy = localStorage.getItem(CHANNEL_SORT_STORAGE_BY) as ChannelSortField | null;
+    const rawDir = localStorage.getItem(CHANNEL_SORT_STORAGE_DIR);
+    const by: ChannelSortField = rawBy && VALID_CHANNEL_SORTS.has(rawBy) ? rawBy : 'name';
+    const dir: 'asc' | 'desc' = rawDir === 'asc' || rawDir === 'desc' ? rawDir : (by === 'name' ? 'asc' : 'desc');
+    return { by, dir };
+  } catch {
+    return { by: 'name', dir: 'asc' };
+  }
+}
 
 const CHANNEL_COLORS = [
   '#2774AE',
@@ -38,6 +60,19 @@ export const HomeChannelsView: React.FC = () => {
   const [initialIndexPath, setInitialIndexPath] = useState('');
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
+  const [channelSortBy, setChannelSortBy] = useState<ChannelSortField>(() => readInitialChannelSort().by);
+  const [channelSortDir, setChannelSortDir] = useState<'asc' | 'desc'>(() => readInitialChannelSort().dir);
+
+  const updateChannelSort = useCallback((by: ChannelSortField, dir: 'asc' | 'desc') => {
+    setChannelSortBy(by);
+    setChannelSortDir(dir);
+    try {
+      localStorage.setItem(CHANNEL_SORT_STORAGE_BY, by);
+      localStorage.setItem(CHANNEL_SORT_STORAGE_DIR, dir);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const [crossHits, setCrossHits] = useState<ContentItem[]>([]);
   const [crossTotal, setCrossTotal] = useState(0);
@@ -52,8 +87,8 @@ export const HomeChannelsView: React.FC = () => {
   );
 
   const channels = useMemo(
-    () => getSortedChannels(catalog, activeGroupId),
-    [catalog, activeGroupId]
+    () => getSortedChannels(catalog, activeGroupId, channelSortBy, channelSortDir, storeChannelStats),
+    [catalog, activeGroupId, channelSortBy, channelSortDir, storeChannelStats]
   );
 
   const channelStats = useMemo(() => {
@@ -270,22 +305,51 @@ export const HomeChannelsView: React.FC = () => {
         </div>
       </div>
 
-      <div className="tabs-row" style={{ marginBottom: 18 }}>
-        <button
-          className={`tab-pill ${activeGroupId === null ? 'active' : ''}`}
-          onClick={() => setActiveGroupId(null)}
-        >
-          All Channels
-        </button>
-        {groups.map((grp) => (
+      <div className="tabs-row" style={{ marginBottom: 18, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button
-            key={grp.id}
-            className={`tab-pill ${activeGroupId === grp.id ? 'active' : ''}`}
-            onClick={() => setActiveGroupId(grp.id)}
+            className={`tab-pill ${activeGroupId === null ? 'active' : ''}`}
+            onClick={() => setActiveGroupId(null)}
           >
-            {grp.name}
+            All Channels
           </button>
-        ))}
+          {groups.map((grp) => (
+            <button
+              key={grp.id}
+              className={`tab-pill ${activeGroupId === grp.id ? 'active' : ''}`}
+              onClick={() => setActiveGroupId(grp.id)}
+            >
+              {grp.name}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <select
+            className="select"
+            style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+            value={channelSortBy}
+            aria-label="Sort channels"
+            onChange={(e) => {
+              const nextBy = e.target.value as ChannelSortField;
+              updateChannelSort(nextBy, nextBy === 'name' ? 'asc' : 'desc');
+            }}
+          >
+            <option value="name">Sort: Name</option>
+            <option value="modified">Sort: Date Modified</option>
+            <option value="count">Sort: Asset Count</option>
+            <option value="created">Sort: Date Created</option>
+            <option value="attention">Sort: Needs Attention</option>
+          </select>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => updateChannelSort(channelSortBy, channelSortDir === 'asc' ? 'desc' : 'asc')}
+            title="Toggle channel sort direction"
+          >
+            {channelSortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
+          </button>
+        </div>
       </div>
 
       {/* Cross-Channel Search Results when typing in global search from Home */}

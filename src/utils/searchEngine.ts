@@ -75,6 +75,7 @@ export class CatalogSearchEngine {
         item.metadata.revitSheetNumber ?? '',
         item.metadata.revitSheetName ?? '',
         item.metadata.revitCategory ?? '',
+        item.metadata.revitRawCategory ?? '',
         item.metadata.revitManufacturer ?? '',
         item.metadata.revitModel ?? '',
         item.metadata.revitDescription ?? '',
@@ -224,16 +225,25 @@ export class CatalogSearchEngine {
 
       let passesTags = true;
       for (const [key, requiredVals] of activeFilterEntries) {
-        const itemVals = item.tags[key] ?? [];
-        const itemLower = new Set(itemVals.map((v) => v.toLowerCase()));
+        const itemValsLower = (item.tags[key] ?? []).map((v) => v.toLowerCase());
         const mode = matchModes[key] ?? 'OR';
         if (mode === 'AND') {
-          if (!requiredVals.every((rv) => itemLower.has(rv.toLowerCase()))) {
+          if (
+            !requiredVals.every((rv) => {
+              const rvLow = rv.toLowerCase();
+              return itemValsLower.some((iv) => iv === rvLow || iv.startsWith(`${rvLow} > `));
+            })
+          ) {
             passesTags = false;
             break;
           }
         } else {
-          if (!requiredVals.some((rv) => itemLower.has(rv.toLowerCase()))) {
+          if (
+            !requiredVals.some((rv) => {
+              const rvLow = rv.toLowerCase();
+              return itemValsLower.some((iv) => iv === rvLow || iv.startsWith(`${rvLow} > `));
+            })
+          ) {
             passesTags = false;
             break;
           }
@@ -324,7 +334,9 @@ export function collectChannelFacets(
   return sortedKeys.map((key) => {
     const entries = Array.from(keyMap.get(key)!.entries())
       .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+      .sort((a, b) =>
+        a.value.localeCompare(b.value, undefined, { numeric: true, sensitivity: 'base' })
+      );
     return { key, values: entries };
   });
 }

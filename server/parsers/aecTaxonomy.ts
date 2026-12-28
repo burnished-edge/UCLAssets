@@ -7,6 +7,7 @@ import type {
   ContentMetadata,
 } from '../../src/types/catalog.js';
 import { normalizeTags } from '../store/stateReducer.js';
+import { isSystemFamilyRvt, normalizeRevitCategory } from './revitCategoryNormalizer.js';
 
 const DEFAULT_TAXONOMY_PATHS = [
   path.resolve(process.cwd(), 'data', 'aec-taxonomy.default.json'),
@@ -371,7 +372,13 @@ export function computeTaxonomyAutoTags(input: {
   } else if (effectiveProfile === 'families') {
     // Guardrail #1: Families prioritize Category, Manufacturer, Material, Host, Attributes
     // and intentionally skip detail-only System/Condition rules on family descriptions
-    if (metadata.revitCategory) addTag('Revit Category', metadata.revitCategory);
+    const rawCat = metadata.revitRawCategory || metadata.revitCategory;
+    const normCat = normalizeRevitCategory(rawCat, {
+      fileExtension: ext,
+      filePath: input.filePath,
+      customMap: taxonomy.revitCategoryMap,
+    });
+    if (normCat) addTag('Revit Category', normCat);
     if (metadata.revitHostType) addTag('Host / Placement', metadata.revitHostType);
     for (const rule of taxonomy.attributes) {
       if (matchTaxonomyRule(combinedForMatch, rule)) addTag('Attributes', rule.canonical);
@@ -383,6 +390,9 @@ export function computeTaxonomyAutoTags(input: {
     for (const rule of taxonomy.systems) {
       if (matchTaxonomyRule(combinedForMatch, rule)) addTag('System', rule.canonical);
     }
+  }
+  if (ext === 'rvt' && isSystemFamilyRvt(input.filePath)) {
+    addTag('Revit Category', 'System Families');
   }
   // 'materials_hatches' keeps Manufacturer + Material / Finish only
 

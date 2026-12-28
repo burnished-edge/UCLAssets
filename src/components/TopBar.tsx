@@ -168,14 +168,21 @@ export const TopBar: React.FC = () => {
             <button className="btn btn-ghost btn-sm" onClick={() => popKeyCardTo(-1)}>
               {activeChannel.title}
             </button>
-            {keyCardPath.map((step, idx) => (
-              <React.Fragment key={`${step.key}:${step.value}`}>
-                <ChevronRight size={13} color="var(--text-muted)" />
-                <button className="btn btn-sm" onClick={() => popKeyCardTo(idx)}>
-                  {step.key}: <strong>{step.value}</strong>
-                </button>
-              </React.Fragment>
-            ))}
+            {keyCardPath.map((step, idx) => {
+              const prev = idx > 0 ? keyCardPath[idx - 1] : null;
+              const isSameKey = Boolean(prev && prev.key === step.key);
+              const parts = step.value.split(' > ');
+              const displayVal = isSameKey ? parts[parts.length - 1] : parts[parts.length - 1];
+              return (
+                <React.Fragment key={`${step.key}:${step.value}`}>
+                  <ChevronRight size={13} color="var(--text-muted)" />
+                  <button className="btn btn-sm" onClick={() => popKeyCardTo(idx)} title={`${step.key}: ${step.value}`}>
+                    {!isSameKey && <>{step.key}:{' '}</>}
+                    <strong>{displayVal}</strong>
+                  </button>
+                </React.Fragment>
+              );
+            })}
 
             {activeFilterPills
               .filter(

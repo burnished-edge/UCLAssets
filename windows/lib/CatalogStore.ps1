@@ -344,6 +344,7 @@ function Normalize-ChannelObject {
         enabled        = [bool]$kcc['enabled']
         layout         = $(if ([string]$kcc['layout'] -eq 'banner') { 'banner' } else { 'grid' })
         keys           = (Ensure-ArrayList $kcc['keys'])
+        treeDepthByKey = (Ensure-Hashtable $kcc['treeDepthByKey'])
         valueOverrides = (Ensure-Hashtable $kcc['valueOverrides'])
     }
     if ($FallbackTs) {
@@ -988,24 +989,38 @@ function Update-ChannelStatsForChannel {
     $count = 0
     $broken = 0
     $flagged = 0
+    $lastMod = ''
+    if ($Ctx.State['channels'].ContainsKey($ChannelId)) {
+        $ch = $Ctx.State['channels'][$ChannelId]
+        if ($ch['updatedAt']) { $lastMod = [string]$ch['updatedAt'] }
+        elseif ($ch['createdAt']) { $lastMod = [string]$ch['createdAt'] }
+    }
     $tagKeySet = @{}
     foreach ($it in $Ctx.State['items'].psbase.Values) {
         if ([string]$it['channelId'] -ne $ChannelId) { continue }
         $count++
         if ([string]$it['status'] -eq 'broken_path') { $broken++ }
         if ([bool]$it['isFlagged']) { $flagged++ }
+        if ($it['updatedAt']) {
+            $uTs = [string]$it['updatedAt']
+            if ([string]::Compare($uTs, $lastMod, [System.StringComparison]::Ordinal) -gt 0) {
+                $lastMod = $uTs
+            }
+        }
         if ($it['tags'] -is [System.Collections.IDictionary]) {
             foreach ($tk in $it['tags'].psbase.Keys) { $tagKeySet[[string]$tk] = $true }
         }
     }
     $tkList = New-Object System.Collections.ArrayList
     foreach ($tk in $tagKeySet.psbase.Keys) { [void]$tkList.Add($tk) }
-    $Ctx.ChannelStats[$ChannelId] = @{
+    $stObj = @{
         itemCount    = $count
         tagKeys      = $tkList
         brokenCount  = $broken
         flaggedCount = $flagged
     }
+    if ($lastMod) { $stObj['lastModifiedAt'] = $lastMod }
+    $Ctx.ChannelStats[$ChannelId] = $stObj
 }
 
 function Update-AllLoadedChannelStats {
@@ -1014,12 +1029,16 @@ function Update-AllLoadedChannelStats {
         if ($Ctx.LoadedChannels.ContainsKey($cid)) {
             Update-ChannelStatsForChannel -Ctx $Ctx -ChannelId $cid
         } elseif (-not $Ctx.ChannelStats.ContainsKey($cid)) {
-            $Ctx.ChannelStats[$cid] = @{
+            $ch = $Ctx.State['channels'][$cid]
+            $lm = if ($ch['updatedAt']) { [string]$ch['updatedAt'] } elseif ($ch['createdAt']) { [string]$ch['createdAt'] } else { '' }
+            $stObj = @{
                 itemCount    = 0
                 tagKeys      = (New-Object System.Collections.ArrayList)
                 brokenCount  = 0
                 flaggedCount = 0
             }
+            if ($lm) { $stObj['lastModifiedAt'] = $lm }
+            $Ctx.ChannelStats[$cid] = $stObj
         }
     }
 }
@@ -1225,10 +1244,21 @@ function Ensure-ChannelLoaded {
         $rawItemsMap = $Ctx.RawState['items']
         $stateItemsMap = $Ctx.State['items']
         if ($shard['items'] -is [System.Collections.IDictionary]) {
+            $doReadOnlyNorm = ($Ctx.ReadOnly -and [int]$Ctx.RevitCategoryNormVersion -lt [int]$script:RevitCategoryNormVersion -and (Get-Command Update-ItemRevitCategoryInPlace -ErrorAction SilentlyContinue))
+            $roCustomMap = $null
+            if ($doReadOnlyNorm -and (Get-Command Get-AecTaxonomy -ErrorAction SilentlyContinue)) {
+                try {
+                    $roTax = (Get-AecTaxonomy -Ctx $Ctx)['taxonomy']
+                    if ($roTax -is [System.Collections.IDictionary]) { $roCustomMap = $roTax['revitCategoryMap'] }
+                } catch {}
+            }
             foreach ($ik in $shard['items'].psbase.Keys) {
                 $rawIt = $shard['items'][$ik]
                 if (-not ($rawIt -is [System.Collections.IDictionary])) { continue }
                 Extract-ItemSearchTextIntoCtx -Ctx $Ctx -Item $rawIt
+                if ($doReadOnlyNorm) {
+                    [void](Update-ItemRevitCategoryInPlace -Item $rawIt -CustomMap $roCustomMap)
+                }
                 $rawItemsMap[$ik] = $rawIt
                 $stateItemsMap[$ik] = ConvertTo-HydratedItem -RawItem $rawIt -CatalogPath $catPath
                 $loadedCount++
@@ -1476,18 +1506,19 @@ function Get-CatalogManifest {
         $totalBroken += [int]$st['brokenCount']
     }
     return @{
-        schemaVersion     = 2
-        catalogId         = [string]$Ctx.State['catalogId']
-        catalogName       = [string]$Ctx.State['catalogName']
-        channels          = $Ctx.State['channels']
-        channelGroups     = $Ctx.State['channelGroups']
-        palettes          = $Ctx.State['palettes']
-        relatedCategories = $Ctx.State['relatedCategories']
-        relatedLinks      = $Ctx.State['relatedLinks']
-        streamRules       = $Ctx.State['streamRules']
-        channelStats      = $statsOut
-        totalItemCount    = $totalItems
-        brokenItemCount   = $totalBroken
+        schemaVersion            = 2
+        catalogId                = [string]$Ctx.State['catalogId']
+        catalogName              = [string]$Ctx.State['catalogName']
+        channels                 = $Ctx.State['channels']
+        channelGroups            = $Ctx.State['channelGroups']
+        palettes                 = $Ctx.State['palettes']
+        relatedCategories        = $Ctx.State['relatedCategories']
+        relatedLinks             = $Ctx.State['relatedLinks']
+        streamRules              = $Ctx.State['streamRules']
+        channelStats             = $statsOut
+        totalItemCount           = $totalItems
+        brokenItemCount          = $totalBroken
+        revitCategoryNormVersion = [int]$Ctx.RevitCategoryNormVersion
     }
 }
 
@@ -1579,6 +1610,7 @@ function Sync-CatalogStore {
         $Ctx.AppliedOpIds = @{}
         $Ctx.ProcessedFiles = @{}
         $Ctx.LastFilenameApplied = ''
+        $Ctx.RevitCategoryNormVersion = 0
 
         if ($useV2) {
             $Ctx.StorageFormat = 'v2_sharded'
@@ -1598,15 +1630,22 @@ function Sync-CatalogStore {
                 foreach ($oid in (Ensure-ArrayList $mParsed['appliedOpIds'])) {
                     $Ctx.AppliedOpIds[[string]$oid] = $true
                 }
+                if ($mParsed.ContainsKey('revitCategoryNormVersion') -and $null -ne $mParsed['revitCategoryNormVersion']) {
+                    $nv = 0
+                    [void][int]::TryParse([string]$mParsed['revitCategoryNormVersion'], [ref]$nv)
+                    $Ctx.RevitCategoryNormVersion = $nv
+                }
                 if ($mParsed['channelStats'] -is [System.Collections.IDictionary]) {
                     foreach ($ck in $mParsed['channelStats'].psbase.Keys) {
                         $cs = Ensure-Hashtable $mParsed['channelStats'][$ck]
-                        $Ctx.ChannelStats[$ck] = @{
+                        $csObj = @{
                             itemCount    = [int]$cs['itemCount']
                             tagKeys      = (Ensure-ArrayList $cs['tagKeys'])
                             brokenCount  = [int]$cs['brokenCount']
                             flaggedCount = [int]$cs['flaggedCount']
                         }
+                        if ($cs['lastModifiedAt']) { $csObj['lastModifiedAt'] = [string]$cs['lastModifiedAt'] }
+                        $Ctx.ChannelStats[$ck] = $csObj
                     }
                 }
                 if ($mParsed['portabilityStats'] -is [System.Collections.IDictionary]) {
@@ -1724,7 +1763,65 @@ function Sync-CatalogStore {
         }
         $Ctx.Revision += 1
     }
+    if (-not $Ctx.InCategoryMigration -and $Ctx.Connected -and (Get-Command Update-ItemRevitCategoryInPlace -ErrorAction SilentlyContinue)) {
+        if ([int]$Ctx.RevitCategoryNormVersion -lt [int]$script:RevitCategoryNormVersion) {
+            if (Invoke-RevitCategoryMigrationIfNeeded -Ctx $Ctx) {
+                $changed = $true
+            }
+        }
+    }
     return $changed
+}
+
+function Invoke-RevitCategoryMigrationIfNeeded {
+    param($Ctx)
+    if ($Ctx.InCategoryMigration -or -not $Ctx.Connected -or -not $Ctx.CatalogPath) { return $false }
+    if ([int]$Ctx.RevitCategoryNormVersion -ge [int]$script:RevitCategoryNormVersion) { return $false }
+
+    $Ctx.InCategoryMigration = $true
+    try {
+        $customMap = $null
+        if (Get-Command Get-AecTaxonomy -ErrorAction SilentlyContinue) {
+            try {
+                $tRes = (Get-AecTaxonomy -Ctx $Ctx)['taxonomy']
+                if ($tRes -is [System.Collections.IDictionary]) { $customMap = $tRes['revitCategoryMap'] }
+            } catch {}
+        }
+
+        if ($Ctx.ReadOnly) {
+            $anyChg = $false
+            foreach ($it in $Ctx.RawState['items'].psbase.Values) {
+                if (Update-ItemRevitCategoryInPlace -Item $it -CustomMap $customMap) { $anyChg = $true }
+            }
+            if ($anyChg) {
+                $Ctx.State = ConvertTo-HydratedState -RawState $Ctx.RawState -CatalogPath ([string]$Ctx.CatalogPath)
+                Update-AllLoadedChannelStats -Ctx $Ctx
+                $Ctx.Revision += 1
+            }
+            return $anyChg
+        }
+
+        Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $true
+        $migCount = 0
+        foreach ($it in $Ctx.RawState['items'].psbase.Values) {
+            if (Update-ItemRevitCategoryInPlace -Item $it -CustomMap $customMap) { $migCount++ }
+        }
+        $Ctx.State = ConvertTo-HydratedState -RawState $Ctx.RawState -CatalogPath ([string]$Ctx.CatalogPath)
+        Update-AllLoadedChannelStats -Ctx $Ctx
+        $Ctx.RevitCategoryNormVersion = [int]$script:RevitCategoryNormVersion
+        if ($Ctx.StorageFormat -eq 'v2_sharded' -or $migCount -gt 0) {
+            Invoke-CompactCatalog -Ctx $Ctx -Force $true -SkipSyncReset $true | Out-Null
+        }
+        if ($migCount -gt 0 -and (Get-Command Write-StartupLog -ErrorAction SilentlyContinue)) {
+            Write-StartupLog "[MIGRATE] Normalized Revit categories on $migCount item(s)."
+        }
+        $Ctx.Revision += 1
+        return ($migCount -gt 0)
+    } catch {
+        return $false
+    } finally {
+        $Ctx.InCategoryMigration = $false
+    }
 }
 
 function ConvertTo-DehydratedOpPayload {
@@ -1911,7 +2008,7 @@ function Add-CatalogOp {
 }
 
 function Invoke-CompactCatalog {
-    param($Ctx, [bool]$Force = $false)
+    param($Ctx, [bool]$Force = $false, [bool]$SkipSyncReset = $false)
     if (-not $Ctx.Connected -or -not $Ctx.CatalogPath) { return @{ compacted = $false; compactedOps = 0; remainingOps = 0 } }
     if ($Ctx.ReadOnly) { return @{ compacted = $false; compactedOps = 0; remainingOps = $Ctx.OpCount } }
 
@@ -1943,7 +2040,9 @@ function Invoke-CompactCatalog {
     }
 
     try {
-        Sync-CatalogStore -Ctx $Ctx -ForceReset $true | Out-Null
+        if (-not $SkipSyncReset) {
+            Sync-CatalogStore -Ctx $Ctx -ForceReset $true | Out-Null
+        }
         Ensure-AllChannelsLoaded -Ctx $Ctx -IncludeSearchText $true
 
         $channelsDir = [System.IO.Path]::Combine($Ctx.CatalogPath, 'channels')
@@ -2023,20 +2122,22 @@ function Invoke-CompactCatalog {
         $Ctx.PortabilityStatsCache = $pStats
 
         # Write manifest.json LAST so readers never see a manifest pointing to unwritten shards
+        $Ctx.RevitCategoryNormVersion = [int]$script:RevitCategoryNormVersion
         $manifest = @{
-            schemaVersion     = 2
-            compactedAt       = $compactedAt
-            appliedOpIds      = $appliedList
-            catalogId         = [string]$Ctx.RawState['catalogId']
-            catalogName       = [string]$Ctx.RawState['catalogName']
-            channels          = $Ctx.RawState['channels']
-            channelGroups     = $Ctx.RawState['channelGroups']
-            palettes          = $Ctx.RawState['palettes']
-            relatedCategories = $Ctx.RawState['relatedCategories']
-            relatedLinks      = $Ctx.RawState['relatedLinks']
-            streamRules       = $Ctx.RawState['streamRules']
-            channelStats      = $Ctx.ChannelStats
-            portabilityStats  = $pStats
+            schemaVersion            = 2
+            compactedAt              = $compactedAt
+            appliedOpIds             = $appliedList
+            catalogId                = [string]$Ctx.RawState['catalogId']
+            catalogName              = [string]$Ctx.RawState['catalogName']
+            channels                 = $Ctx.RawState['channels']
+            channelGroups            = $Ctx.RawState['channelGroups']
+            palettes                 = $Ctx.RawState['palettes']
+            relatedCategories        = $Ctx.RawState['relatedCategories']
+            relatedLinks             = $Ctx.RawState['relatedLinks']
+            streamRules              = $Ctx.RawState['streamRules']
+            channelStats             = $Ctx.ChannelStats
+            portabilityStats         = $pStats
+            revitCategoryNormVersion = [int]$script:RevitCategoryNormVersion
         }
         $manifestJson = ConvertTo-SafeJson $manifest
         Write-AtomicUtf8Text $manifestFile $manifestJson

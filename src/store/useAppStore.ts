@@ -151,6 +151,10 @@ function normalizeChannelsMap(rawChannels?: Record<string, Channel>): Record<str
         enabled: Boolean(rawKcc?.enabled),
         layout: rawKcc?.layout === 'banner' ? 'banner' : 'grid',
         keys: Array.isArray(rawKcc?.keys) ? rawKcc.keys : [],
+        treeDepthByKey:
+          rawKcc?.treeDepthByKey && typeof rawKcc.treeDepthByKey === 'object'
+            ? rawKcc.treeDepthByKey
+            : {},
         valueOverrides:
           rawKcc?.valueOverrides && typeof rawKcc.valueOverrides === 'object'
             ? rawKcc.valueOverrides
@@ -203,8 +207,14 @@ function computeStatsFromItems(
 ): { channelStats: Record<string, ChannelStats>; totalItemCount: number; brokenItemCount: number } {
   const stats: Record<string, ChannelStats> = {};
   const tagKeySets: Record<string, Set<string>> = {};
-  for (const cid of Object.keys(channels)) {
-    stats[cid] = { itemCount: 0, tagKeys: [], brokenCount: 0, flaggedCount: 0 };
+  for (const [cid, ch] of Object.entries(channels)) {
+    stats[cid] = {
+      itemCount: 0,
+      tagKeys: [],
+      brokenCount: 0,
+      flaggedCount: 0,
+      lastModifiedAt: ch.updatedAt || ch.createdAt || undefined,
+    };
     tagKeySets[cid] = new Set();
   }
   let totalItemCount = 0;
@@ -219,6 +229,12 @@ function computeStatsFromItems(
     stats[it.channelId].itemCount += 1;
     if (it.status === 'broken_path') stats[it.channelId].brokenCount += 1;
     if (it.isFlagged) stats[it.channelId].flaggedCount += 1;
+    if (
+      it.updatedAt &&
+      (!stats[it.channelId].lastModifiedAt || it.updatedAt > stats[it.channelId].lastModifiedAt!)
+    ) {
+      stats[it.channelId].lastModifiedAt = it.updatedAt;
+    }
     for (const k of Object.keys(it.tags ?? {})) tagKeySets[it.channelId].add(k);
   }
   for (const cid of Object.keys(stats)) {
@@ -282,13 +298,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       const rawStats = manifest.channelStats ?? {};
       const normalizedStats: Record<string, ChannelStats> = {};
-      for (const cid of Object.keys(channels)) {
+      for (const [cid, ch] of Object.entries(channels)) {
         const st = rawStats[cid];
+        const lm = st?.lastModifiedAt || ch.updatedAt || ch.createdAt || undefined;
         normalizedStats[cid] = {
           itemCount: Number(st?.itemCount ?? 0),
           tagKeys: Array.isArray(st?.tagKeys) ? st.tagKeys : [],
           brokenCount: Number(st?.brokenCount ?? 0),
           flaggedCount: Number(st?.flaggedCount ?? 0),
+          ...(lm ? { lastModifiedAt: lm } : {}),
         };
       }
 
@@ -606,7 +624,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     pushKeyCardFilter: (key, value) => {
       set((s) => {
         const nextFilters = { ...s.tagFilters, [key]: [value] };
-        const nextPath = [...s.keyCardPath.filter((k) => k.key !== key), { key, value }];
+        const valueLow = value.toLowerCase();
+        // If drilling deeper on the same hierarchical key (value extends the last step for that key), append!
+        const existingForKey = s.keyCardPath.filter((k) => k.key === key);
+        const lastForKey = existingForKey[existingForKey.length - 1];
+        const isDeeperSameKey =
+          Boolean(lastForKey) &&
+          valueLow.startsWith(`${lastForKey.value.toLowerCase()} > `);
+        let nextPath: Array<{ key: string; value: string }>;
+        if (isDeeperSameKey) {
+          nextPath = [...s.keyCardPath, { key, value }];
+        } else {
+          nextPath = [...s.keyCardPath.filter((k) => k.key !== key), { key, value }];
+        }
         return { tagFilters: nextFilters, keyCardPath: nextPath };
       });
     },
@@ -621,7 +651,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         const keep = s.keyCardPath.slice(0, index + 1);
         const dropped = s.keyCardPath.slice(index + 1);
         const nextFilters = { ...s.tagFilters };
-        for (const step of dropped) delete nextFilters[step.key];
+        const affectedKeys = new Set(dropped.map((d) => d.key));
+        for (const k of affectedKeys) {
+          const remainingForKey = keep.filter((st) => st.key === k);
+          if (remainingForKey.length > 0) {
+            nextFilters[k] = [remainingForKey[remainingForKey.length - 1].value];
+          } else {
+            delete nextFilters[k];
+          }
+        }
         return { keyCardPath: keep, tagFilters: nextFilters };
       });
     },
@@ -917,8 +955,49 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   };
 });
 
-export function getSortedChannels(catalog: CatalogState, groupId?: string | null): Channel[] {
+export type ChannelSortField = 'name' | 'modified' | 'count' | 'created' | 'attention';
+
+export function getSortedChannels(
+  catalog: CatalogState,
+  groupId?: string | null,
+  sortBy: ChannelSortField = 'name',
+  sortDir: 'asc' | 'desc' = 'asc',
+  channelStats?: Record<string, ChannelStats>
+): Channel[] {
+  const factor = sortDir === 'desc' ? -1 : 1;
   return Object.values(catalog.channels)
     .filter((ch) => !groupId || ch.groupIds.includes(groupId))
-    .sort((a, b) => a.title.localeCompare(b.title));
+    .sort((a, b) => {
+      const tie = a.title.localeCompare(b.title, undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      switch (sortBy) {
+        case 'modified': {
+          const ma = channelStats?.[a.id]?.lastModifiedAt || a.updatedAt || a.createdAt || '';
+          const mb = channelStats?.[b.id]?.lastModifiedAt || b.updatedAt || b.createdAt || '';
+          return (ma.localeCompare(mb) || tie) * factor;
+        }
+        case 'created': {
+          const ca = a.createdAt || '';
+          const cb = b.createdAt || '';
+          return (ca.localeCompare(cb) || tie) * factor;
+        }
+        case 'count': {
+          const na = channelStats?.[a.id]?.itemCount ?? 0;
+          const nb = channelStats?.[b.id]?.itemCount ?? 0;
+          return ((na - nb) || tie) * factor;
+        }
+        case 'attention': {
+          const aa =
+            (channelStats?.[a.id]?.brokenCount ?? 0) + (channelStats?.[a.id]?.flaggedCount ?? 0);
+          const ab =
+            (channelStats?.[b.id]?.brokenCount ?? 0) + (channelStats?.[b.id]?.flaggedCount ?? 0);
+          return ((aa - ab) || tie) * factor;
+        }
+        case 'name':
+        default:
+          return tie * factor;
+      }
+    });
 }

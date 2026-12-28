@@ -1050,6 +1050,24 @@ export function createRequestHandler(ctx: ServerContext): http.RequestListener {
             freshMeta = { ...existingMeta, ...extracted.metadata };
             freshAutoTags = extracted.autoTags;
           } else {
+            const extLow = (item.fileExtension || '').trim().toLowerCase().replace(/^\./, '');
+            if (extLow === 'rfa' || extLow === 'rft') {
+              const rawCat = freshMeta.revitRawCategory || freshMeta.revitCategory;
+              if (rawCat) {
+                const { normalizeRevitCategory: normFn } = await import('../parsers/revitCategoryNormalizer.js');
+                const normCat = normFn(rawCat, {
+                  fileExtension: extLow,
+                  filePath: item.filePath,
+                  customMap: taxonomy.revitCategoryMap,
+                });
+                if (normCat && normCat !== rawCat) {
+                  freshMeta.revitRawCategory = rawCat;
+                  freshMeta.revitCategory = normCat;
+                } else if (normCat) {
+                  freshMeta.revitCategory = normCat;
+                }
+              }
+            }
             const taxOut = computeTaxonomyAutoTags({
               filePath: item.filePath,
               displayName: item.displayName,

@@ -211,6 +211,10 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
     enabled: Boolean(rawKc?.enabled),
     layout: (rawKc?.layout === 'banner' ? 'banner' : 'grid') as 'grid' | 'banner',
     keys: Array.isArray(rawKc?.keys) ? rawKc.keys : [],
+    treeDepthByKey:
+      rawKc?.treeDepthByKey && typeof rawKc.treeDepthByKey === 'object'
+        ? rawKc.treeDepthByKey
+        : {},
     valueOverrides:
       rawKc?.valueOverrides && typeof rawKc.valueOverrides === 'object'
         ? rawKc.valueOverrides
@@ -224,6 +228,17 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
       channel: {
         ...channel,
         keyCardConfig: { ...kc, enabled: nextKeys.length > 0 ? true : kc.enabled, keys: nextKeys },
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  };
+
+  const setKeyCardTreeDepth = async (key: string, depth: number) => {
+    const nextDepths = { ...kc.treeDepthByKey, [key]: depth };
+    await dispatchOp('CHANNEL_UPSERT', {
+      channel: {
+        ...channel,
+        keyCardConfig: { ...kc, treeDepthByKey: nextDepths },
         updatedAt: new Date().toISOString(),
       },
     });
@@ -718,21 +733,41 @@ export const ChannelToolsLens: React.FC<{ channelId: string }> = ({ channelId })
             <label style={{ fontSize: 12, fontWeight: 600 }}>Active Drill-Down Keys</label>
             {allTagKeys.map((k) => {
               const checked = kc.keys.includes(k);
+              const depth = kc.treeDepthByKey[k] ?? 1;
               return (
-                <label key={k} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={status?.readOnly}
-                    onChange={() => void toggleKeyCardKey(k)}
-                  />
-                  <span>{k}</span>
+                <div
+                  key={k}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                >
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={status?.readOnly}
+                      onChange={() => void toggleKeyCardKey(k)}
+                    />
+                    <span>{k}</span>
+                    {checked && (
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        L{kc.keys.indexOf(k) + 1}
+                      </span>
+                    )}
+                  </label>
                   {checked && (
-                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      Level {kc.keys.indexOf(k) + 1}
-                    </span>
+                    <select
+                      className="select"
+                      style={{ width: 'auto', padding: '2px 6px', fontSize: 11 }}
+                      value={depth}
+                      disabled={status?.readOnly}
+                      title="Maximum hierarchy depth shown in Key Cards (for ' > ' categories such as Revit Category)"
+                      onChange={(e) => void setKeyCardTreeDepth(k, Number(e.target.value))}
+                    >
+                      <option value={1}>Depth 1 (Top Level)</option>
+                      <option value={2}>Depth 2 (+ Subcategories)</option>
+                      <option value={3}>Depth 3 (Full Tree)</option>
+                    </select>
                   )}
-                </label>
+                </div>
               );
             })}
           </div>

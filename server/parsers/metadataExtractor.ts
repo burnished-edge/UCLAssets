@@ -8,6 +8,7 @@ import type {
 } from '../../src/types/catalog.js';
 import type { CatalogStore } from '../store/catalogStore.js';
 import { computeTaxonomyAutoTags, loadDefaultTaxonomy } from './aecTaxonomy.js';
+import { isSystemFamilyRvt, normalizeRevitCategory } from './revitCategoryNormalizer.js';
 import {
   parseDwfFile,
   parseDxfFile,
@@ -222,6 +223,34 @@ export async function extractMetadataAndThumbnail(
     if (dynamoSidecar.mtimeMs) {
       baseSig = `${baseSig}|dyn:${Math.round(dynamoSidecar.mtimeMs)}`;
     }
+  }
+
+  // Canonical hierarchical Revit Category normalization (families only + System Families .rvt)
+  if (ext === 'rfa' || ext === 'rft') {
+    const rawCat = metadata.revitRawCategory || metadata.revitCategory;
+    if (rawCat) {
+      const normCat = normalizeRevitCategory(rawCat, {
+        fileExtension: ext,
+        filePath,
+        customMap: options?.taxonomy?.revitCategoryMap,
+      });
+      if (normCat && normCat !== rawCat) {
+        metadata.revitRawCategory = rawCat;
+        metadata.revitCategory = normCat;
+      } else if (normCat) {
+        metadata.revitCategory = normCat;
+      }
+    }
+  } else if (ext === 'rvt') {
+    if (isSystemFamilyRvt(filePath)) {
+      metadata.revitCategory = 'System Families';
+    } else {
+      delete metadata.revitCategory;
+      delete metadata.revitRawCategory;
+    }
+  } else if (metadata.revitCategory) {
+    delete metadata.revitCategory;
+    delete metadata.revitRawCategory;
   }
 
   // Reuse cached extractedText (e.g., from PDF Page 1 or Windows OCR) if signature still matches

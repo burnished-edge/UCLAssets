@@ -26,6 +26,12 @@ import type {
 import { collectChannelFacets, sortItems } from '../../src/utils/searchEngine.js';
 import { loadTaxonomy } from '../parsers/aecTaxonomy.js';
 import {
+  isSystemFamilyRvt,
+  normalizeRevitCategory,
+  REVIT_CATEGORY_NORM_VERSION,
+  tagValueMatchesHierarchical,
+} from '../parsers/revitCategoryNormalizer.js';
+import {
   computePortabilityStats,
   computePortableRelativeDir,
   dehydrateItem,
@@ -72,6 +78,7 @@ export interface ManifestFile {
     portableStreamRules: number;
     absoluteStreamRules: number;
   };
+  revitCategoryNormVersion?: number;
 }
 
 export interface ChannelShardFile {
@@ -147,6 +154,141 @@ interface SeedConfigFile {
   portableDataDir?: string;
 }
 
+export function normalizeItemRevitCategoryInPlace(
+  item: ContentItem,
+  customMap?: Record<string, string>
+): boolean {
+  if (!item || item.itemType !== 'file') return false;
+  const ext = (item.fileExtension || '').trim().toLowerCase().replace(/^\./, '');
+  if (!item.metadata) item.metadata = {};
+  if (!item.tags) item.tags = {};
+  const supSet = new Set(
+    (item.suppressedAutoTags?.['Revit Category'] ?? []).map((v) => v.toLowerCase())
+  );
+  let changed = false;
+
+  if (ext === 'rfa' || ext === 'rft') {
+    const rawCat = (item.metadata.revitRawCategory || item.metadata.revitCategory || '').trim();
+    if (rawCat) {
+      const normCat = normalizeRevitCategory(rawCat, {
+        fileExtension: ext,
+        filePath: item.filePath,
+        customMap,
+      });
+      if (normCat) {
+        if (normCat !== (item.metadata.revitCategory || '')) {
+          if (!item.metadata.revitRawCategory && rawCat !== normCat) {
+            item.metadata.revitRawCategory = rawCat;
+          }
+          item.metadata.revitCategory = normCat;
+          changed = true;
+        } else if (!item.metadata.revitRawCategory && rawCat !== normCat) {
+          item.metadata.revitRawCategory = rawCat;
+          changed = true;
+        }
+      }
+    }
+
+    if (Array.isArray(item.tags['Revit Category'])) {
+      const nextTags: string[] = [];
+      const seen = new Set<string>();
+      let tagChanged = false;
+      for (const tv of item.tags['Revit Category']) {
+        const nv =
+          normalizeRevitCategory(tv, {
+            fileExtension: ext,
+            filePath: item.filePath,
+            customMap,
+          }) ?? tv;
+        if (nv !== tv) tagChanged = true;
+        const low = nv.toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          nextTags.push(nv);
+        } else {
+          tagChanged = true;
+        }
+      }
+      if (tagChanged) {
+        item.tags['Revit Category'] = nextTags;
+        changed = true;
+      }
+    } else if (
+      item.metadata.revitCategory &&
+      !supSet.has(item.metadata.revitCategory.toLowerCase())
+    ) {
+      item.tags['Revit Category'] = [item.metadata.revitCategory];
+      if (!item.autoAppliedTags) item.autoAppliedTags = {};
+      item.autoAppliedTags['Revit Category'] = [item.metadata.revitCategory];
+      changed = true;
+    }
+
+    if (item.autoAppliedTags && Array.isArray(item.autoAppliedTags['Revit Category'])) {
+      const nextAuto: string[] = [];
+      const seenA = new Set<string>();
+      let autoChanged = false;
+      for (const av of item.autoAppliedTags['Revit Category']) {
+        const nv =
+          normalizeRevitCategory(av, {
+            fileExtension: ext,
+            filePath: item.filePath,
+            customMap,
+          }) ?? av;
+        if (nv !== av) autoChanged = true;
+        const low = nv.toLowerCase();
+        if (!seenA.has(low)) {
+          seenA.add(low);
+          nextAuto.push(nv);
+        } else {
+          autoChanged = true;
+        }
+      }
+      if (autoChanged) {
+        item.autoAppliedTags['Revit Category'] = nextAuto;
+        changed = true;
+      }
+    }
+  } else if (ext === 'rvt') {
+    if (isSystemFamilyRvt(item.filePath)) {
+      if (item.metadata.revitCategory !== 'System Families') {
+        item.metadata.revitCategory = 'System Families';
+        changed = true;
+      }
+      if (!supSet.has('system families')) {
+        const cur = item.tags['Revit Category'] ?? [];
+        if (!cur.some((v) => v.toLowerCase() === 'system families')) {
+          item.tags['Revit Category'] = [...cur, 'System Families'];
+          if (!item.autoAppliedTags) item.autoAppliedTags = {};
+          item.autoAppliedTags['Revit Category'] = ['System Families'];
+          changed = true;
+        }
+      }
+    } else {
+      if (item.metadata.revitCategory !== undefined) {
+        delete item.metadata.revitCategory;
+        changed = true;
+      }
+      if (item.metadata.revitRawCategory !== undefined) {
+        delete item.metadata.revitRawCategory;
+        changed = true;
+      }
+      const autoVals = item.autoAppliedTags?.['Revit Category'];
+      if (Array.isArray(autoVals) && autoVals.length > 0) {
+        const autoLow = new Set(autoVals.map((v) => v.toLowerCase()));
+        if (Array.isArray(item.tags['Revit Category'])) {
+          const kept = item.tags['Revit Category'].filter((tv) => !autoLow.has(tv.toLowerCase()));
+          if (kept.length > 0) item.tags['Revit Category'] = kept;
+          else delete item.tags['Revit Category'];
+        }
+        delete item.autoAppliedTags!['Revit Category'];
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
+}
+
 export class CatalogStore extends EventEmitter {
   private readonly configDir: string;
   private readonly configFile: string;
@@ -164,6 +306,7 @@ export class CatalogStore extends EventEmitter {
   private lastOpCount = 0;
 
   private storageFormat: 'v1_snapshot' | 'v2_sharded' = 'v1_snapshot';
+  private revitCategoryNormVersion = 0;
   private loadedChannels = new Set<string>();
   private loadedSearchTextChannels = new Set<string>();
   private searchTexts = new Map<string, SearchTextEntry>();
@@ -454,16 +597,21 @@ export class CatalogStore extends EventEmitter {
     return true;
   }
 
+  private inCategoryMigration = false;
+
   private updateChannelStatsForChannel(channelId: string): void {
     let itemCount = 0;
     let brokenCount = 0;
     let flaggedCount = 0;
+    const ch = this.state.channels[channelId];
+    let lastModifiedAt = ch?.updatedAt || ch?.createdAt || '';
     const tagKeys = new Set<string>();
     for (const it of Object.values(this.state.items)) {
       if (it.channelId !== channelId) continue;
       itemCount += 1;
       if (it.status === 'broken_path') brokenCount += 1;
       if (it.isFlagged) flaggedCount += 1;
+      if (it.updatedAt && it.updatedAt > lastModifiedAt) lastModifiedAt = it.updatedAt;
       for (const k of Object.keys(it.tags ?? {})) tagKeys.add(k);
     }
     this.channelStats[channelId] = {
@@ -471,6 +619,7 @@ export class CatalogStore extends EventEmitter {
       tagKeys: Array.from(tagKeys),
       brokenCount,
       flaggedCount,
+      ...(lastModifiedAt ? { lastModifiedAt } : {}),
     };
   }
 
@@ -479,7 +628,15 @@ export class CatalogStore extends EventEmitter {
       if (this.loadedChannels.has(cid)) {
         this.updateChannelStatsForChannel(cid);
       } else if (!this.channelStats[cid]) {
-        this.channelStats[cid] = { itemCount: 0, tagKeys: [], brokenCount: 0, flaggedCount: 0 };
+        const ch = this.state.channels[cid];
+        const lm = ch?.updatedAt || ch?.createdAt || '';
+        this.channelStats[cid] = {
+          itemCount: 0,
+          tagKeys: [],
+          brokenCount: 0,
+          flaggedCount: 0,
+          ...(lm ? { lastModifiedAt: lm } : {}),
+        };
       }
     }
   }
@@ -511,11 +668,13 @@ export class CatalogStore extends EventEmitter {
     let totalItemCount = 0;
     let brokenItemCount = 0;
     for (const cid of Object.keys(this.state.channels)) {
+      const ch = this.state.channels[cid];
       const st = this.channelStats[cid] ?? {
         itemCount: 0,
         tagKeys: [],
         brokenCount: 0,
         flaggedCount: 0,
+        lastModifiedAt: ch?.updatedAt || ch?.createdAt || undefined,
       };
       channelStatsOut[cid] = st;
       totalItemCount += st.itemCount;
@@ -534,6 +693,7 @@ export class CatalogStore extends EventEmitter {
       channelStats: channelStatsOut,
       totalItemCount,
       brokenItemCount,
+      revitCategoryNormVersion: this.revitCategoryNormVersion,
     };
   }
 
@@ -849,9 +1009,16 @@ export class CatalogStore extends EventEmitter {
         if (shard && typeof shard === 'object') {
           const nextRawItems = { ...this.rawState.items };
           const nextHydratedItems = { ...this.state.items };
+          const customMap =
+            this.readOnly && this.revitCategoryNormVersion < REVIT_CATEGORY_NORM_VERSION
+              ? loadTaxonomy(this.catalogPath, this.appRoot).taxonomy.revitCategoryMap
+              : undefined;
           for (const [id, rawItem] of Object.entries(shard.items ?? {})) {
             if (!rawItem) continue;
             const stripped = this.extractItemSearchText(rawItem);
+            if (this.readOnly && this.revitCategoryNormVersion < REVIT_CATEGORY_NORM_VERSION) {
+              normalizeItemRevitCategoryInPlace(stripped, customMap);
+            }
             nextRawItems[id] = stripped;
             nextHydratedItems[id] = hydrateItem(stripped, this.catalogPath);
           }
@@ -1068,15 +1235,25 @@ export class CatalogStore extends EventEmitter {
 
       let passesTags = true;
       for (const [k, reqVals] of activeFilters) {
-        const itemVals = new Set((item.tags[k] ?? []).map((v) => v.toLowerCase()));
+        const itemValsLower = (item.tags[k] ?? []).map((v) => v.toLowerCase());
         const mode = matchModes[k] ?? 'OR';
         if (mode === 'AND') {
-          if (!reqVals.every((rv) => itemVals.has(rv.toLowerCase()))) {
+          if (
+            !reqVals.every((rv) => {
+              const rvLow = rv.toLowerCase();
+              return itemValsLower.some((ivLow) => tagValueMatchesHierarchical(ivLow, rvLow));
+            })
+          ) {
             passesTags = false;
             break;
           }
         } else {
-          if (!reqVals.some((rv) => itemVals.has(rv.toLowerCase()))) {
+          if (
+            !reqVals.some((rv) => {
+              const rvLow = rv.toLowerCase();
+              return itemValsLower.some((ivLow) => tagValueMatchesHierarchical(ivLow, rvLow));
+            })
+          ) {
             passesTags = false;
             break;
           }
@@ -1132,15 +1309,72 @@ export class CatalogStore extends EventEmitter {
     }
 
     if (req.includeKeyCards && req.keyCardKey) {
-      const counts = new Map<string, number>();
+      const prefix = (req.keyCardPrefix ?? '').trim();
+      const prefixLow = prefix.toLowerCase();
+      const prefixSep = prefixLow ? `${prefixLow} > ` : '';
+      const buckets = new Map<string, { label: string; count: number; hasChildren: boolean }>();
+
       for (const it of sorted) {
-        for (const v of it.tags?.[req.keyCardKey] ?? []) {
-          counts.set(v, (counts.get(v) ?? 0) + 1);
+        const seenForItem = new Set<string>();
+        for (const rawV of it.tags?.[req.keyCardKey] ?? []) {
+          const v = String(rawV ?? '').trim();
+          if (!v) continue;
+          let seg = '';
+          let bucketVal = '';
+          let hasChildren = false;
+          if (!prefixLow) {
+            const sepIdx = v.indexOf(' > ');
+            if (sepIdx >= 0) {
+              seg = v.slice(0, sepIdx).trim();
+              bucketVal = seg;
+              hasChildren = true;
+            } else {
+              seg = v;
+              bucketVal = v;
+              hasChildren = false;
+            }
+          } else {
+            if (!v.toLowerCase().startsWith(prefixSep)) continue;
+            const rem = v.slice(prefix.length + 3).trim();
+            if (!rem) continue;
+            const sepIdx = rem.indexOf(' > ');
+            if (sepIdx >= 0) {
+              seg = rem.slice(0, sepIdx).trim();
+              bucketVal = `${prefix} > ${seg}`;
+              hasChildren = true;
+            } else {
+              seg = rem;
+              bucketVal = `${prefix} > ${rem}`;
+              hasChildren = false;
+            }
+          }
+          if (!bucketVal) continue;
+          let b = buckets.get(bucketVal);
+          if (!b) {
+            b = { label: seg, count: 0, hasChildren };
+            buckets.set(bucketVal, b);
+          } else if (hasChildren) {
+            b.hasChildren = true;
+          }
+          if (!seenForItem.has(bucketVal)) {
+            seenForItem.add(bucketVal);
+            b.count += 1;
+          }
         }
       }
-      resp.keyCardStats = Array.from(counts.entries())
-        .map(([value, count]): KeyCardStatBucket => ({ value, count }))
-        .sort((a, b) => a.value.localeCompare(b.value, undefined, { numeric: true }));
+      resp.keyCardStats = Array.from(buckets.entries())
+        .map(([value, b]): KeyCardStatBucket => ({
+          value,
+          label: b.label,
+          count: b.count,
+          hasChildren: b.hasChildren,
+        }))
+        .sort((a, b) =>
+          (a.label ?? a.value).localeCompare(b.label ?? b.value, undefined, {
+            numeric: true,
+            sensitivity: 'base',
+          })
+        );
     }
 
     return resp;
@@ -1180,6 +1414,7 @@ export class CatalogStore extends EventEmitter {
       this.loadedSearchTextChannels.clear();
       this.searchTexts.clear();
       this.channelStats = {};
+      this.revitCategoryNormVersion = 0;
       this.pendingOps = [];
       this.appliedOpIds.clear();
       this.processedFiles.clear();
@@ -1203,6 +1438,7 @@ export class CatalogStore extends EventEmitter {
             this.rawState = base;
             this.appliedOpIds = new Set(parsed.appliedOpIds ?? []);
             this.channelStats = parsed.channelStats ?? {};
+            this.revitCategoryNormVersion = Number(parsed.revitCategoryNormVersion ?? 0) || 0;
             if (parsed.portabilityStats) {
               this.portabilityStatsCache = { ...parsed.portabilityStats };
             }
@@ -1303,7 +1539,65 @@ export class CatalogStore extends EventEmitter {
       this.revision += 1;
       this.emit('updated', this.getStatus());
     }
+    if (
+      !this.inCategoryMigration &&
+      this.connected &&
+      this.revitCategoryNormVersion < REVIT_CATEGORY_NORM_VERSION
+    ) {
+      const migrated = this.runRevitCategoryMigrationIfNeeded();
+      if (migrated) changed = true;
+    }
     return changed;
+  }
+
+  private runRevitCategoryMigrationIfNeeded(): boolean {
+    if (this.inCategoryMigration || !this.connected || !this.catalogPath) return false;
+    if (this.revitCategoryNormVersion >= REVIT_CATEGORY_NORM_VERSION) return false;
+
+    this.inCategoryMigration = true;
+    try {
+      const { taxonomy } = loadTaxonomy(this.catalogPath, this.appRoot);
+      const customMap = taxonomy.revitCategoryMap;
+
+      if (this.readOnly) {
+        // Read-only fallback: normalize any currently loaded items in memory without writing to disk
+        let anyChanged = false;
+        for (const it of Object.values(this.rawState.items)) {
+          if (normalizeItemRevitCategoryInPlace(it, customMap)) anyChanged = true;
+        }
+        if (anyChanged) {
+          this.state = hydrateCatalogState(this.rawState, this.catalogPath);
+          this.updateAllLoadedChannelStats();
+          this.revision += 1;
+        }
+        return anyChanged;
+      }
+
+      this.ensureAllChannelsLoaded(true);
+      let migratedCount = 0;
+      for (const it of Object.values(this.rawState.items)) {
+        if (normalizeItemRevitCategoryInPlace(it, customMap)) {
+          migratedCount += 1;
+        }
+      }
+      this.state = hydrateCatalogState(this.rawState, this.catalogPath);
+      this.updateAllLoadedChannelStats();
+      this.revitCategoryNormVersion = REVIT_CATEGORY_NORM_VERSION;
+      const shouldCompact = this.storageFormat === 'v2_sharded' || migratedCount > 0;
+      if (shouldCompact) {
+        this.compact(true, true);
+      }
+      if (migratedCount > 0) {
+        console.log(`[MIGRATE] Normalized Revit categories on ${migratedCount} item(s).`);
+      }
+      this.revision += 1;
+      this.emit('updated', this.getStatus());
+      return migratedCount > 0;
+    } catch {
+      return false;
+    } finally {
+      this.inCategoryMigration = false;
+    }
   }
 
   private applyOpFileIfUnseen(opsDir: string, filename: string): boolean {
@@ -1507,7 +1801,7 @@ export class CatalogStore extends EventEmitter {
     return res.compacted;
   }
 
-  public compact(force = false): { compacted: boolean; compactedOps: number; remainingOps: number; reason?: string } {
+  public compact(force = false, skipReset = false): { compacted: boolean; compactedOps: number; remainingOps: number; reason?: string } {
     if (!this.connected || !this.catalogPath) {
       return { compacted: false, compactedOps: 0, remainingOps: 0, reason: 'not_connected' };
     }
@@ -1552,7 +1846,9 @@ export class CatalogStore extends EventEmitter {
     }
 
     try {
-      this.sync(true);
+      if (!skipReset) {
+        this.sync(true);
+      }
       this.ensureAllChannelsLoaded(true);
 
       const opsDir = path.join(this.catalogPath, 'ops');
@@ -1650,11 +1946,14 @@ export class CatalogStore extends EventEmitter {
         let itemCount = 0;
         let brokenCount = 0;
         let flaggedCount = 0;
+        const chMeta = compactedState.channels[cid];
+        let lastModifiedAt = chMeta?.updatedAt || chMeta?.createdAt || '';
         const tagKeys = new Set<string>();
         for (const it of Object.values(chItems)) {
           itemCount += 1;
           if (it.status === 'broken_path') brokenCount += 1;
           if (it.isFlagged) flaggedCount += 1;
+          if (it.updatedAt && it.updatedAt > lastModifiedAt) lastModifiedAt = it.updatedAt;
           for (const [k, vals] of Object.entries(it.tags ?? {})) {
             if (vals && vals.length > 0) tagKeys.add(k);
           }
@@ -1664,6 +1963,7 @@ export class CatalogStore extends EventEmitter {
           tagKeys: Array.from(tagKeys).sort((a, b) => a.localeCompare(b)),
           brokenCount,
           flaggedCount,
+          ...(lastModifiedAt ? { lastModifiedAt } : {}),
         };
       }
 
@@ -1684,7 +1984,9 @@ export class CatalogStore extends EventEmitter {
         streamRules: compactedState.streamRules,
         channelStats: nextChannelStats,
         portabilityStats,
+        revitCategoryNormVersion: REVIT_CATEGORY_NORM_VERSION,
       };
+      this.revitCategoryNormVersion = REVIT_CATEGORY_NORM_VERSION;
       const manifestJson = JSON.stringify(manifest, null, 2);
       this.writeAtomicText(manifestFile, manifestJson);
       this.writeLocalShardCache(manifestFile, 'manifest', manifestJson);

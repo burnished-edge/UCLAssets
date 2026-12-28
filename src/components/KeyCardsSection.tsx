@@ -4,10 +4,18 @@ import { withTokenQuery } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import type { Channel, ContentItem, KeyCardStatBucket } from '../types/catalog';
 
+export interface ActiveKeyCardTarget {
+  key: string;
+  prefix: string;
+  depth: number;
+  maxDepth: number;
+}
+
 interface KeyCardsSectionProps {
   channel: Channel;
   scopedItems: ContentItem[];
   keyCardStats?: KeyCardStatBucket[];
+  activeKeyCard?: ActiveKeyCardTarget | null;
 }
 
 const DEFAULT_KC_PALETTE = [
@@ -23,6 +31,7 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({
   channel,
   scopedItems,
   keyCardStats,
+  activeKeyCard,
 }) => {
   const keyCardPath = useAppStore((s) => s.keyCardPath);
   const pushKeyCardFilter = useAppStore((s) => s.pushKeyCardFilter);
@@ -34,34 +43,89 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({
     enabled: Boolean(rawCfg?.enabled),
     layout: (rawCfg?.layout === 'banner' ? 'banner' : 'grid') as 'grid' | 'banner',
     keys: Array.isArray(rawCfg?.keys) ? rawCfg.keys : [],
+    treeDepthByKey:
+      rawCfg?.treeDepthByKey && typeof rawCfg.treeDepthByKey === 'object'
+        ? rawCfg.treeDepthByKey
+        : {},
     valueOverrides:
       rawCfg?.valueOverrides && typeof rawCfg.valueOverrides === 'object'
         ? rawCfg.valueOverrides
         : {},
   };
 
-  // Pick next configured Key that hasn't been drilled into yet
+  // Use provided hierarchical activeKeyCard if passed, otherwise fall back to next unused key
   const usedKeys = new Set(keyCardPath.map((k) => k.key));
-  const activeKey = cfg.keys.find((k) => !usedKeys.has(k));
+  const fallbackKey = cfg.keys.find((k) => !usedKeys.has(k));
+  const activeKey = activeKeyCard !== undefined ? activeKeyCard?.key : fallbackKey;
+  const activePrefix = activeKeyCard?.prefix ?? '';
+  const currentDepth = activeKeyCard?.depth ?? 1;
+  const maxDepth = activeKeyCard?.maxDepth ?? (activeKey ? (cfg.treeDepthByKey[activeKey] ?? 1) : 1);
 
   const valueCards = useMemo(() => {
     if (!cfg.enabled || !activeKey) return [];
     if (Array.isArray(keyCardStats)) {
       return [...keyCardStats].sort((a, b) =>
-        a.value.localeCompare(b.value, undefined, { numeric: true })
+        (a.label ?? a.value).localeCompare(b.label ?? b.value, undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        })
       );
     }
-    const counts = new Map<string, number>();
+    const prefixLow = activePrefix.toLowerCase();
+    const prefixSep = prefixLow ? `${prefixLow} > ` : '';
+    const buckets = new Map<string, { label: string; count: number; hasChildren: boolean }>();
     for (const item of scopedItems) {
-      const vals = item.tags?.[activeKey] ?? [];
-      for (const v of vals) {
-        counts.set(v, (counts.get(v) ?? 0) + 1);
+      const seen = new Set<string>();
+      for (const rawV of item.tags?.[activeKey] ?? []) {
+        const v = String(rawV ?? '').trim();
+        if (!v) continue;
+        let seg = v;
+        let bucketVal = v;
+        let hasChildren = false;
+        if (!prefixLow) {
+          const idx = v.indexOf(' > ');
+          if (idx >= 0) {
+            seg = v.slice(0, idx).trim();
+            bucketVal = seg;
+            hasChildren = true;
+          }
+        } else {
+          if (!v.toLowerCase().startsWith(prefixSep)) continue;
+          const rem = v.slice(activePrefix.length + 3).trim();
+          if (!rem) continue;
+          const idx = rem.indexOf(' > ');
+          if (idx >= 0) {
+            seg = rem.slice(0, idx).trim();
+            bucketVal = `${activePrefix} > ${seg}`;
+            hasChildren = true;
+          } else {
+            seg = rem;
+            bucketVal = `${activePrefix} > ${rem}`;
+            hasChildren = false;
+          }
+        }
+        let b = buckets.get(bucketVal);
+        if (!b) {
+          b = { label: seg, count: 0, hasChildren };
+          buckets.set(bucketVal, b);
+        } else if (hasChildren) {
+          b.hasChildren = true;
+        }
+        if (!seen.has(bucketVal)) {
+          seen.add(bucketVal);
+          b.count += 1;
+        }
       }
     }
-    return Array.from(counts.entries())
-      .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => a.value.localeCompare(b.value, undefined, { numeric: true }));
-  }, [cfg.enabled, activeKey, scopedItems, keyCardStats]);
+    return Array.from(buckets.entries())
+      .map(([value, b]) => ({ value, label: b.label, count: b.count, hasChildren: b.hasChildren }))
+      .sort((a, b) =>
+        (a.label ?? a.value).localeCompare(b.label ?? b.value, undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        })
+      );
+  }, [cfg.enabled, activeKey, activePrefix, scopedItems, keyCardStats]);
 
   if (cfg.keys.length === 0) return null;
 
@@ -101,12 +165,14 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({
     return null;
   }
 
+  const headerLabel = activePrefix ? `${activeKey} · ${activePrefix.split(' > ').join(' › ')}` : activeKey;
+
   return (
     <section className="keycards-panel" aria-label="Key Cards">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span className="lens-label" style={{ margin: 0 }}>
-            Key Cards · {activeKey}
+            Key Cards · {headerLabel}
           </span>
           <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             ({valueCards.length} value{valueCards.length === 1 ? '' : 's'})
@@ -138,9 +204,11 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({
 
       <div className={cfg.layout === 'banner' ? 'keycards-banner' : 'keycards-grid'}>
         {valueCards.map((card, idx) => {
-          const ov = cfg.valueOverrides[activeKey]?.[card.value];
+          const cardLabel = card.label ?? card.value;
+          const ov = cfg.valueOverrides[activeKey]?.[card.value] ?? cfg.valueOverrides[activeKey]?.[cardLabel];
           const bg = ov?.bgColor || DEFAULT_KC_PALETTE[idx % DEFAULT_KC_PALETTE.length];
           const textAlign = ov?.textAlign || 'left';
+          const canDrillDeeper = Boolean(card.hasChildren && currentDepth < maxDepth);
           return (
             <div
               key={card.value}
@@ -157,7 +225,7 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({
               }}
             >
               {ov?.thumbId && (
-                <img src={withTokenQuery(`/api/thumbs/${ov.thumbId}.jpg`)} alt={card.value} />
+                <img src={withTokenQuery(`/api/thumbs/${ov.thumbId}.jpg`)} alt={cardLabel} />
               )}
               <div className="keycard-scrim" />
               <div className="keycard-body" style={{ color: ov?.textColor || '#ffffff' }}>
@@ -165,8 +233,13 @@ export const KeyCardsSection: React.FC<KeyCardsSectionProps> = ({
                   {activeKey}
                 </span>
                 <div>
-                  <div>{card.value}</div>
-                  <div className="keycard-count">{card.count} item(s)</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span>{cardLabel}</span>
+                    {canDrillDeeper && <span style={{ opacity: 0.85, fontWeight: 700 }}>›</span>}
+                  </div>
+                  <div className="keycard-count">
+                    {card.count} item(s){canDrillDeeper ? ' · Subcategories' : ''}
+                  </div>
                 </div>
               </div>
             </div>

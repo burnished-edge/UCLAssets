@@ -456,6 +456,7 @@ function Invoke-TaxonomyAutoTagging {
     if ($eff -eq 'off') {
         return @{ taxonomyTags = @{}; needsClassification = $false }
     }
+    $extLower = ([string]$FileExtension).Trim().ToLowerInvariant().TrimStart('.')
 
     $comp = $CompiledTaxonomy
     if ($null -eq $comp) {
@@ -554,7 +555,11 @@ function Invoke-TaxonomyAutoTagging {
             if (Test-CompiledTaxonomyRule -NormText $normCombined -CompRule $rule) { & $addTag 'Attributes' ([string]$rule['canonical']) }
         }
     } elseif ($eff -eq 'families') {
-        if ($Metadata['revitCategory']) { & $addTag 'Revit Category' ([string]$Metadata['revitCategory']) }
+        $rawCat = if ($Metadata['revitRawCategory']) { [string]$Metadata['revitRawCategory'] } else { [string]$Metadata['revitCategory'] }
+        $tCustomMap = $null
+        if ($Taxonomy -is [System.Collections.IDictionary]) { $tCustomMap = $Taxonomy['revitCategoryMap'] }
+        $normCat = Normalize-RevitCategory -RawCategory $rawCat -FileExtension $extLower -FilePath $FilePath -CustomMap $tCustomMap
+        if ($normCat) { & $addTag 'Revit Category' $normCat }
         if ($Metadata['revitHostType']) { & $addTag 'Host / Placement' ([string]$Metadata['revitHostType']) }
         foreach ($rule in $comp['attributes']) {
             if (Test-CompiledTaxonomyRule -NormText $normCombined -CompRule $rule) { & $addTag 'Attributes' ([string]$rule['canonical']) }
@@ -566,6 +571,9 @@ function Invoke-TaxonomyAutoTagging {
         foreach ($rule in $comp['systems']) {
             if (Test-CompiledTaxonomyRule -NormText $normCombined -CompRule $rule) { & $addTag 'System' ([string]$rule['canonical']) }
         }
+    }
+    if ($extLower -eq 'rvt' -and (Test-SystemFamilyRvt -FilePath $FilePath)) {
+        & $addTag 'Revit Category' 'System Families'
     }
 
     $hasMat = ($tags.ContainsKey('Material / Finish') -and $tags['Material / Finish'].Count -gt 0)
@@ -632,3 +640,396 @@ function Merge-AutoTagsWithSuppression {
         appliedAutoTags = (Normalize-TagMap $applied)
     }
 }
+
+$script:RevitCategoryNormVersion = 1
+
+$script:CanonicalRevitCategoryMap = @{
+    'title block' = 'Title Blocks'
+    'title blocks' = 'Title Blocks'
+    'titleblock' = 'Title Blocks'
+    'titleblocks' = 'Title Blocks'
+
+    'system family' = 'System Families'
+    'system families' = 'System Families'
+
+    'annotation symbols' = 'Annotation Symbols > Generic Annotations'
+    'annotations' = 'Annotation Symbols > Generic Annotations'
+    'generic annotation' = 'Annotation Symbols > Generic Annotations'
+    'generic annotations' = 'Annotation Symbols > Generic Annotations'
+    'callout head' = 'Annotation Symbols > Callout Heads'
+    'callout heads' = 'Annotation Symbols > Callout Heads'
+    'elevation mark' = 'Annotation Symbols > Elevation Marks'
+    'elevation marks' = 'Annotation Symbols > Elevation Marks'
+    'grid head' = 'Annotation Symbols > Grid Heads'
+    'grid heads' = 'Annotation Symbols > Grid Heads'
+    'level head' = 'Annotation Symbols > Level Heads'
+    'level heads' = 'Annotation Symbols > Level Heads'
+    'north arrow' = 'Annotation Symbols > North Arrows'
+    'north arrows' = 'Annotation Symbols > North Arrows'
+    'section head' = 'Annotation Symbols > Section Marks'
+    'section heads' = 'Annotation Symbols > Section Marks'
+    'section mark' = 'Annotation Symbols > Section Marks'
+    'section marks' = 'Annotation Symbols > Section Marks'
+    'view reference' = 'Annotation Symbols > View Titles'
+    'view references' = 'Annotation Symbols > View Titles'
+    'view title' = 'Annotation Symbols > View Titles'
+    'view titles' = 'Annotation Symbols > View Titles'
+    'span direction symbol' = 'Annotation Symbols > Spot Symbols'
+    'span direction symbols' = 'Annotation Symbols > Spot Symbols'
+    'spot coordinate' = 'Annotation Symbols > Spot Symbols'
+    'spot coordinates' = 'Annotation Symbols > Spot Symbols'
+    'spot coordinate symbol' = 'Annotation Symbols > Spot Symbols'
+    'spot coordinate symbols' = 'Annotation Symbols > Spot Symbols'
+    'spot elevation' = 'Annotation Symbols > Spot Symbols'
+    'spot elevations' = 'Annotation Symbols > Spot Symbols'
+    'spot elevation symbol' = 'Annotation Symbols > Spot Symbols'
+    'spot elevation symbols' = 'Annotation Symbols > Spot Symbols'
+    'spot slope' = 'Annotation Symbols > Spot Symbols'
+    'spot slopes' = 'Annotation Symbols > Spot Symbols'
+    'spot slope symbol' = 'Annotation Symbols > Spot Symbols'
+    'spot slope symbols' = 'Annotation Symbols > Spot Symbols'
+    'revision cloud tag' = 'Annotation Symbols > Tags > Revision Cloud Tags'
+    'revision cloud tags' = 'Annotation Symbols > Tags > Revision Cloud Tags'
+
+    'baluster' = 'Railings > Balusters'
+    'balusters' = 'Railings > Balusters'
+    'post' = 'Railings > Balusters'
+    'posts' = 'Railings > Balusters'
+    'railing support' = 'Railings > Supports'
+    'railing supports' = 'Railings > Supports'
+    'supports' = 'Railings > Supports'
+    'railing termination' = 'Railings > Terminations'
+    'railing terminations' = 'Railings > Terminations'
+    'terminations' = 'Railings > Terminations'
+    'railing' = 'Railings'
+    'railings' = 'Railings'
+    'handrail' = 'Railings'
+    'handrails' = 'Railings'
+    'top rail' = 'Railings'
+    'top rails' = 'Railings'
+
+    'curtain wall panel' = 'Curtain Panels > Curtain Wall Panels'
+    'curtain wall panels' = 'Curtain Panels > Curtain Wall Panels'
+    'curtain panel by pattern' = 'Curtain Panels > Curtain Panel By Pattern'
+    'curtain panels by pattern' = 'Curtain Panels > Curtain Panel By Pattern'
+    'curtain panel' = 'Curtain Panels'
+    'curtain panels' = 'Curtain Panels'
+
+    'rebar shape' = 'Structural Rebar > Structural Rebar Shapes'
+    'rebar shapes' = 'Structural Rebar > Structural Rebar Shapes'
+    'structural rebar shape' = 'Structural Rebar > Structural Rebar Shapes'
+    'structural rebar shapes' = 'Structural Rebar > Structural Rebar Shapes'
+    'structural rebar' = 'Structural Rebar'
+    'structural rebar coupler' = 'Structural Rebar Couplers'
+    'structural rebar couplers' = 'Structural Rebar Couplers'
+
+    'abutment' = 'Abutments'
+    'abutments' = 'Abutments'
+    'air terminal' = 'Air Terminals'
+    'air terminals' = 'Air Terminals'
+    'audio visual device' = 'Audio Visual Devices'
+    'audio visual devices' = 'Audio Visual Devices'
+    'bearing' = 'Bearings'
+    'bearings' = 'Bearings'
+    'cable tray fitting' = 'Cable Tray Fittings'
+    'cable tray fittings' = 'Cable Tray Fittings'
+    'casework' = 'Casework'
+    'column' = 'Columns'
+    'columns' = 'Columns'
+    'communication device' = 'Communications Devices'
+    'communication devices' = 'Communications Devices'
+    'communications device' = 'Communications Devices'
+    'communications devices' = 'Communications Devices'
+    'conduit fitting' = 'Conduit Fittings'
+    'conduit fittings' = 'Conduit Fittings'
+    'data device' = 'Data Devices'
+    'data devices' = 'Data Devices'
+    'detail item' = 'Detail Items'
+    'detail items' = 'Detail Items'
+    'door' = 'Doors'
+    'doors' = 'Doors'
+    'duct accessory' = 'Duct Accessories'
+    'duct accessories' = 'Duct Accessories'
+    'duct fitting' = 'Duct Fittings'
+    'duct fittings' = 'Duct Fittings'
+    'electrical equipment' = 'Electrical Equipment'
+    'electrical fixture' = 'Electrical Fixtures'
+    'electrical fixtures' = 'Electrical Fixtures'
+    'entourage' = 'Entourage'
+    'fire alarm device' = 'Fire Alarm Devices'
+    'fire alarm devices' = 'Fire Alarm Devices'
+    'fire protection' = 'Fire Protection'
+    'food service equipment' = 'Food Service Equipment'
+    'furniture' = 'Furniture'
+    'furniture system' = 'Furniture Systems'
+    'furniture systems' = 'Furniture Systems'
+    'generic model' = 'Generic Models'
+    'generic models' = 'Generic Models'
+    'hardscape' = 'Hardscape'
+    'lighting device' = 'Lighting Devices'
+    'lighting devices' = 'Lighting Devices'
+    'lighting fixture' = 'Lighting Fixtures'
+    'lighting fixtures' = 'Lighting Fixtures'
+    'mass' = 'Mass'
+    'mechanical control device' = 'Mechanical Control Devices'
+    'mechanical control devices' = 'Mechanical Control Devices'
+    'mechanical equipment' = 'Mechanical Equipment'
+    'medical equipment' = 'Medical Equipment'
+    'mep fabrication ductwork' = 'MEP Fabrication Ductwork'
+    'nurse call device' = 'Nurse Call Devices'
+    'nurse call devices' = 'Nurse Call Devices'
+    'parking' = 'Parking'
+    'pipe accessory' = 'Pipe Accessories'
+    'pipe accessories' = 'Pipe Accessories'
+    'pipe fitting' = 'Pipe Fittings'
+    'pipe fittings' = 'Pipe Fittings'
+    'planting' = 'Planting'
+    'plumbing equipment' = 'Plumbing Equipment'
+    'plumbing fixture' = 'Plumbing Fixtures'
+    'plumbing fixtures' = 'Plumbing Fixtures'
+    'profile' = 'Profiles'
+    'profiles' = 'Profiles'
+    'road' = 'Roads'
+    'roads' = 'Roads'
+    'security device' = 'Security Devices'
+    'security devices' = 'Security Devices'
+    'signage' = 'Signage'
+    'site' = 'Site'
+    'specialty equipment' = 'Specialty Equipment'
+    'sprinkler' = 'Sprinklers'
+    'sprinklers' = 'Sprinklers'
+    'structural column' = 'Structural Columns'
+    'structural columns' = 'Structural Columns'
+    'structural connection' = 'Structural Connections'
+    'structural connections' = 'Structural Connections'
+    'structural foundation' = 'Structural Foundations'
+    'structural foundations' = 'Structural Foundations'
+    'structural framing' = 'Structural Framing'
+    'structural stiffener' = 'Structural Stiffeners'
+    'structural stiffeners' = 'Structural Stiffeners'
+    'structural truss' = 'Structural Trusses'
+    'structural trusses' = 'Structural Trusses'
+    'telephone device' = 'Telephone Devices'
+    'telephone devices' = 'Telephone Devices'
+    'temporary structure' = 'Temporary Structures'
+    'temporary structures' = 'Temporary Structures'
+    'vertical circulation' = 'Vertical Circulation'
+    'window' = 'Windows'
+    'windows' = 'Windows'
+}
+
+function Test-SystemFamilyRvt {
+    param([string]$FilePath, [string]$FileName = '')
+    $norm = ([string]$FilePath).Replace('\', '/')
+    $targetForExt = if ($norm) { $norm } else { $FileName }
+    $ext = ''
+    try { $ext = [System.IO.Path]::GetExtension($targetForExt).ToLowerInvariant() } catch {}
+    if ($ext -and $ext -ne '.rvt') { return $false }
+
+    $segs = $norm -split '/'
+    for ($i = 0; $i -lt ($segs.Length - 1); $i++) {
+        $seg = $segs[$i].Trim()
+        if ($seg -match '^system\s*famil(y|ies)$') { return $true }
+    }
+    $base = if ($FileName) { $FileName } elseif ($segs.Length -gt 0) { $segs[$segs.Length - 1] } else { $norm }
+    if ($base -match 'system\s*famil(y|ies)') { return $true }
+    return $false
+}
+
+function Normalize-RevitCategory {
+    param(
+        [string]$RawCategory,
+        [string]$FileExtension = '',
+        [string]$FilePath = '',
+        $CustomMap = $null
+    )
+    $ext = ([string]$FileExtension).Trim().ToLowerInvariant().TrimStart('.')
+    if ($ext -eq 'rvt') {
+        if (Test-SystemFamilyRvt -FilePath $FilePath) { return 'System Families' }
+        return $null
+    }
+    if ($ext -and $ext -ne 'rfa' -and $ext -ne 'rft') {
+        return $null
+    }
+    $trimmed = ([string]$RawCategory).Trim()
+    if (-not $trimmed) { return $null }
+
+    $lower = [regex]::Replace($trimmed.ToLowerInvariant(), '\s+', ' ')
+    if ($CustomMap -is [System.Collections.IDictionary]) {
+        foreach ($ck in $CustomMap.psbase.Keys) {
+            if (([string]$ck).Trim().ToLowerInvariant() -eq $lower) {
+                $cv = ([string]$CustomMap[$ck]).Trim()
+                if ($cv) { return $cv }
+            }
+        }
+    }
+
+    if ($trimmed.Contains(' > ')) {
+        $parts = New-Object System.Collections.ArrayList
+        foreach ($p in ($trimmed -split ' > ')) {
+            $pt = $p.Trim()
+            if ($pt) { [void]$parts.Add($pt) }
+        }
+        if ($parts.Count -gt 0) { return ($parts -join ' > ') }
+    }
+
+    if ($script:CanonicalRevitCategoryMap.ContainsKey($lower)) {
+        return [string]$script:CanonicalRevitCategoryMap[$lower]
+    }
+
+    if ($trimmed -match '^(.+?)\s+tags?$') {
+        $base = [regex]::Replace($matches[1].Trim(), '\s+', ' ')
+        if ($base) {
+            if ($base -eq $base.ToLowerInvariant() -or ($base.Length -gt 3 -and $base -eq $base.ToUpperInvariant())) {
+                $base = [regex]::Replace($base, '\b[a-zA-Z]', { param($m) $m.Value.ToUpperInvariant() })
+            }
+            return "Annotation Symbols > Tags > $base Tags"
+        }
+    }
+
+    return $trimmed
+}
+
+function Update-ItemRevitCategoryInPlace {
+    param($Item, $CustomMap = $null)
+    if (-not ($Item -is [System.Collections.IDictionary])) { return $false }
+    if ([string]$Item['itemType'] -ne 'file') { return $false }
+    $ext = ([string]$Item['fileExtension']).Trim().ToLowerInvariant().TrimStart('.')
+    $fp = [string]$Item['filePath']
+    $meta = $Item['metadata']
+    if (-not ($meta -is [System.Collections.IDictionary])) {
+        $meta = @{}
+        $Item['metadata'] = $meta
+    }
+    $tags = $Item['tags']
+    if (-not ($tags -is [System.Collections.IDictionary])) {
+        $tags = @{}
+        $Item['tags'] = $tags
+    }
+    $autoApplied = $Item['autoAppliedTags']
+    if (-not ($autoApplied -is [System.Collections.IDictionary])) { $autoApplied = @{} }
+    $suppressed = $Item['suppressedAutoTags']
+    $supSet = @{}
+    if ($suppressed -is [System.Collections.IDictionary] -and $suppressed.ContainsKey('Revit Category')) {
+        foreach ($sv in (Ensure-ArrayList $suppressed['Revit Category'])) { $supSet[([string]$sv).ToLowerInvariant()] = $true }
+    }
+
+    $changed = $false
+
+    if ($ext -eq 'rfa' -or $ext -eq 'rft') {
+        $rawCat = if ($meta['revitRawCategory']) { [string]$meta['revitRawCategory'] } elseif ($meta['revitCategory']) { [string]$meta['revitCategory'] } else { '' }
+        if ($rawCat) {
+            $normCat = Normalize-RevitCategory -RawCategory $rawCat -FileExtension $ext -FilePath $fp -CustomMap $CustomMap
+            if ($normCat) {
+                $curCat = [string]$meta['revitCategory']
+                if ($normCat -ne $curCat) {
+                    if (-not $meta['revitRawCategory'] -and $rawCat -ne $normCat) {
+                        $meta['revitRawCategory'] = $rawCat
+                    }
+                    $meta['revitCategory'] = $normCat
+                    $changed = $true
+                } elseif (-not $meta['revitRawCategory'] -and $rawCat -ne $normCat) {
+                    $meta['revitRawCategory'] = $rawCat
+                    $changed = $true
+                }
+            }
+        }
+
+        if ($tags.ContainsKey('Revit Category')) {
+            $newList = New-Object System.Collections.ArrayList
+            $seen = @{}
+            $tagChanged = $false
+            foreach ($tv in (Ensure-ArrayList $tags['Revit Category'])) {
+                $tvStr = [string]$tv
+                $nv = Normalize-RevitCategory -RawCategory $tvStr -FileExtension $ext -FilePath $fp -CustomMap $CustomMap
+                if (-not $nv) { $nv = $tvStr }
+                if ($nv -ne $tvStr) { $tagChanged = $true }
+                $nvLow = $nv.ToLowerInvariant()
+                if (-not $seen.ContainsKey($nvLow)) {
+                    $seen[$nvLow] = $true
+                    [void]$newList.Add($nv)
+                } else {
+                    $tagChanged = $true
+                }
+            }
+            if ($tagChanged) {
+                $tags['Revit Category'] = $newList
+                $changed = $true
+            }
+        } elseif ($meta['revitCategory'] -and -not $supSet.ContainsKey(([string]$meta['revitCategory']).ToLowerInvariant())) {
+            $tags['Revit Category'] = @([string]$meta['revitCategory'])
+            if (-not ($Item['autoAppliedTags'] -is [System.Collections.IDictionary])) { $Item['autoAppliedTags'] = @{} }
+            $Item['autoAppliedTags']['Revit Category'] = @([string]$meta['revitCategory'])
+            $changed = $true
+        }
+
+        if ($autoApplied.ContainsKey('Revit Category')) {
+            $newAuto = New-Object System.Collections.ArrayList
+            $seenA = @{}
+            $autoChanged = $false
+            foreach ($av in (Ensure-ArrayList $autoApplied['Revit Category'])) {
+                $avStr = [string]$av
+                $nv = Normalize-RevitCategory -RawCategory $avStr -FileExtension $ext -FilePath $fp -CustomMap $CustomMap
+                if (-not $nv) { $nv = $avStr }
+                if ($nv -ne $avStr) { $autoChanged = $true }
+                $nvLow = $nv.ToLowerInvariant()
+                if (-not $seenA.ContainsKey($nvLow)) {
+                    $seenA[$nvLow] = $true
+                    [void]$newAuto.Add($nv)
+                } else {
+                    $autoChanged = $true
+                }
+            }
+            if ($autoChanged) {
+                $autoApplied['Revit Category'] = $newAuto
+                $changed = $true
+            }
+        }
+    } elseif ($ext -eq 'rvt') {
+        if (Test-SystemFamilyRvt -FilePath $fp) {
+            if ([string]$meta['revitCategory'] -ne 'System Families') {
+                $meta['revitCategory'] = 'System Families'
+                $changed = $true
+            }
+            if (-not $supSet.ContainsKey('system families')) {
+                $hasSf = $false
+                if ($tags.ContainsKey('Revit Category')) {
+                    foreach ($tv in (Ensure-ArrayList $tags['Revit Category'])) {
+                        if (([string]$tv).ToLowerInvariant() -eq 'system families') { $hasSf = $true; break }
+                    }
+                }
+                if (-not $hasSf) {
+                    $nextT = New-Object System.Collections.ArrayList
+                    if ($tags.ContainsKey('Revit Category')) {
+                        foreach ($tv in (Ensure-ArrayList $tags['Revit Category'])) { [void]$nextT.Add($tv) }
+                    }
+                    [void]$nextT.Add('System Families')
+                    $tags['Revit Category'] = $nextT
+                    if (-not ($Item['autoAppliedTags'] -is [System.Collections.IDictionary])) { $Item['autoAppliedTags'] = @{} }
+                    $Item['autoAppliedTags']['Revit Category'] = @('System Families')
+                    $changed = $true
+                }
+            }
+        } else {
+            if ($meta.ContainsKey('revitCategory')) { $meta.Remove('revitCategory'); $changed = $true }
+            if ($meta.ContainsKey('revitRawCategory')) { $meta.Remove('revitRawCategory'); $changed = $true }
+            if ($autoApplied.ContainsKey('Revit Category')) {
+                $autoValsLow = @{}
+                foreach ($av in (Ensure-ArrayList $autoApplied['Revit Category'])) { $autoValsLow[([string]$av).ToLowerInvariant()] = $true }
+                if ($tags.ContainsKey('Revit Category')) {
+                    $kept = New-Object System.Collections.ArrayList
+                    foreach ($tv in (Ensure-ArrayList $tags['Revit Category'])) {
+                        if (-not $autoValsLow.ContainsKey(([string]$tv).ToLowerInvariant())) { [void]$kept.Add($tv) }
+                    }
+                    if ($kept.Count -gt 0) { $tags['Revit Category'] = $kept }
+                    else { $tags.Remove('Revit Category') }
+                }
+                $autoApplied.Remove('Revit Category')
+                $changed = $true
+            }
+        }
+    }
+
+    return $changed
+}
+

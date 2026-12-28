@@ -21,6 +21,7 @@ export interface KeyCardConfig {
   enabled: boolean;
   layout: 'grid' | 'banner';
   keys: string[];
+  treeDepthByKey?: Record<string, number>;
   valueOverrides: Record<string, Record<string, KeyCardValueOverride>>;
 }
 
@@ -57,6 +58,7 @@ export interface AecTaxonomyConfig {
   conditions: AecTaxonomyRule[];
   attributes: AecTaxonomyRule[];
   vendors: AecTaxonomyRule[];
+  revitCategoryMap?: Record<string, string>;
 }
 
 export interface Channel {
@@ -88,6 +90,7 @@ export interface ContentMetadata {
   revitType?: string;
   revitTypes?: string[];
   revitCategory?: string;
+  revitRawCategory?: string;
   revitClassification?: string;
   revitSheetNumber?: string;
   revitSheetName?: string;
@@ -283,6 +286,7 @@ export interface ChannelStats {
   tagKeys: string[];
   brokenCount: number;
   flaggedCount: number;
+  lastModifiedAt?: string;
 }
 
 export interface CatalogManifestPayload {
@@ -298,6 +302,7 @@ export interface CatalogManifestPayload {
   channelStats: Record<string, ChannelStats>;
   totalItemCount: number;
   brokenItemCount: number;
+  revitCategoryNormVersion?: number;
 }
 
 export interface QueryFacetValue {
@@ -312,7 +317,9 @@ export interface QueryFacetGroup {
 
 export interface KeyCardStatBucket {
   value: string;
+  label?: string;
   count: number;
+  hasChildren?: boolean;
 }
 
 export interface ItemQueryRequest {
@@ -332,6 +339,7 @@ export interface ItemQueryRequest {
   includeFacets?: boolean;
   includeKeyCards?: boolean;
   keyCardKey?: string | null;
+  keyCardPrefix?: string | null;
   includeMatchedIds?: boolean;
   itemIds?: string[];
 }
