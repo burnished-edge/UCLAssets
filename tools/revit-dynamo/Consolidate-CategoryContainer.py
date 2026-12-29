@@ -83,8 +83,19 @@ WS_RE = re.compile(r"\s+")
 
 
 class UseDestinationTypesHandler(IDuplicateTypeNamesHandler):
+    __namespace__ = "UCLAssets_Consolidate"
+
     def OnDuplicateTypeNamesFound(self, args):
         return DuplicateTypeAction.UseDestinationTypes
+
+
+def _build_copy_options():
+    opts = CopyPasteOptions()
+    try:
+        opts.SetDuplicateTypeNamesHandler(UseDestinationTypesHandler())
+    except Exception:
+        pass
+    return opts
 
 
 def safe_str(val):
@@ -347,8 +358,7 @@ else:
             if not dv.IsTemplate:
                 existing_lower.add(_elem_name(dv).lower())
 
-        copy_opts = CopyPasteOptions()
-        copy_opts.SetDuplicateTypeNamesHandler(UseDestinationTypesHandler())
+        copy_opts = _build_copy_options()
 
         imported_count = 0
         skipped_existing = 0
