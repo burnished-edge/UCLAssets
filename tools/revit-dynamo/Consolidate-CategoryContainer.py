@@ -213,11 +213,12 @@ def _copy_drafting_view(src_doc, src_view, dst_doc, desired_name, existing_lower
         view_id_list = List[ElementId]()
         view_id_list.Add(src_view.Id)
         copied_views = ElementTransformUtils.CopyElements(src_doc, view_id_list, dst_doc, None, copy_opts)
-        if copied_views is None or copied_views.Count == 0:
+        copied_list = list(copied_views) if copied_views is not None else []
+        if len(copied_list) == 0:
             t.RollBack()
             return None, "Failed to copy Drafting View shell"
 
-        dst_view = dst_doc.GetElement(copied_views[0])
+        dst_view = dst_doc.GetElement(copied_list[0])
         if dst_view is None:
             t.RollBack()
             return None, "Copied Drafting View was null"
