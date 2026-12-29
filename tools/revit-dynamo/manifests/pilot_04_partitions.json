@@ -1,0 +1,1743 @@
+{
+  "schemaVersion": 1,
+  "category": "04_Partitions_WallTypes",
+  "description": "Pilot consolidation manifest for Partitions & Wall Types (exact duplicates and helper/superseded views already removed).",
+  "stats": {
+    "containerViewsTotal": 184,
+    "exactDuplicatesSkipped": 49,
+    "containerViewsKept": 135,
+    "singleRvtFilesKept": 83,
+    "totalViewsToImport": 218
+  },
+  "containers": [
+    {
+      "relPath": "SD/06. Details/LV_Seed_Details.rvt",
+      "views": [
+        {
+          "viewName": "B2030.LV87 - ALUMINUM ACCORDIAN PARTITION - JAMB",
+          "tag": "LV",
+          "normTitle": "aluminum accordian partition jamb",
+          "cad": 0,
+          "grp": 2
+        },
+        {
+          "viewName": "C1010.LV143 - FIRE EXTINGUISHER CABINET",
+          "tag": "LV",
+          "normTitle": "fire extinguisher cabinet",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1020.LV94 - INTERIOR - ACCORDIAN PARTITION HEAD",
+          "tag": "LV",
+          "normTitle": "interior accordian partition head",
+          "cad": 0,
+          "grp": 11
+        },
+        {
+          "viewName": "C1010.LV150 - PARTITION AT INTERMEDIATE MULLION",
+          "tag": "LV",
+          "normTitle": "partition at intermediate mullion",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV144 - PARTITION TYPE A3A & A6A - NON-RATED",
+          "tag": "LV",
+          "normTitle": "partition type a3a a6a non rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV145 - PARTITION TYPE A3B & A6B - 1HR RATED",
+          "tag": "LV",
+          "normTitle": "partition type a3b a6b 1hr rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV158 - PARTITION TYPE B3B - 1HR RATED",
+          "tag": "LV",
+          "normTitle": "partition type b3b 1hr rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV146 - PARTITION TYPE B3B & B6B - 2HR RATED",
+          "tag": "LV",
+          "normTitle": "partition type b3b b6b 2hr rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV147 - PARTITION TYPE D2A, D3A, & D6A - NON RATED",
+          "tag": "LV",
+          "normTitle": "partition type d2a d3a d6a non rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV155 - PARTITION TYPE E4A & E6A",
+          "tag": "LV",
+          "normTitle": "partition type e4a e6a",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV148 - PARTITION TYPE F0A - NON RATED",
+          "tag": "LV",
+          "normTitle": "partition type f0a non rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV149 - PARTITION TYPE H4A- 1 HR RATED",
+          "tag": "LV",
+          "normTitle": "partition type h4a 1 hr rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV152 - PARTITION TYPE K4A (SS10G2)",
+          "tag": "LV",
+          "normTitle": "partition type k4a ss10g2",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV151 - PARTITION TYPE P_A (SH_G4)",
+          "tag": "LV",
+          "normTitle": "partition type p a sh g4",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV153 - PARTITION TYPE Q_A (SC_G3)",
+          "tag": "LV",
+          "normTitle": "partition type q a sc g3",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C1010.LV157 - PARTITION TYPE S_A (CONTROL ROOM)",
+          "tag": "LV",
+          "normTitle": "partition type s a control room",
+          "cad": 0,
+          "grp": 0
+        }
+      ]
+    },
+    {
+      "relPath": "SD/06. Details/SD - Detail - Partition_R21.rvt",
+      "views": [
+        {
+          "viewName": "A-B01 BOTTOM OF PARTITION",
+          "tag": "SD-PART",
+          "normTitle": "a b01 bottom of partition",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-B01_BOTTOM OF PARTITION @ SLAB",
+          "tag": "SD-PART",
+          "normTitle": "a b01 bottom of partition slab",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-B02 BOTTOM OF PARITION  (1HR)",
+          "tag": "SD-PART",
+          "normTitle": "a b02 bottom of parition 1hr",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-B02_BOTTOM OF PARTITION @ SLAB - 1 HR",
+          "tag": "SD-PART",
+          "normTitle": "a b02 bottom of partition slab 1 hr",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A SERIES PARTITION PLAN",
+          "tag": "SD-PART",
+          "normTitle": "a series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T01 STUD HANGER/BRACE DETAIL",
+          "tag": "SD-PART",
+          "normTitle": "a t01 stud hanger brace detail",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T01 TOP OF PARTITION - FULL HEIGHT CONDITIONS",
+          "tag": "SD-PART",
+          "normTitle": "a t01 top of partition full height conditions",
+          "cad": 0,
+          "grp": 16
+        },
+        {
+          "viewName": "A-T02_TOP OF PARTITION_CONNECTION @ DECK",
+          "tag": "SD-PART",
+          "normTitle": "a t02 top of partition connection deck",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T02 TOP OF PARTITION - FULL HEIGHT CONDITIONS (1-HR)",
+          "tag": "SD-PART",
+          "normTitle": "a t02 top of partition full height conditions 1 hr",
+          "cad": 0,
+          "grp": 16
+        },
+        {
+          "viewName": "A-T03_TOP OF PARTITION- STUD @ DECK 6\" ABOVE CLG",
+          "tag": "SD-PART",
+          "normTitle": "a t03 top of partition stud deck 6 above clg",
+          "cad": 0,
+          "grp": 4
+        },
+        {
+          "viewName": "A-T03_TOP OF PARTITION- STUD @ MTL DECK SHEATHING 6\" ABOVE CLG",
+          "tag": "SD-PART",
+          "normTitle": "a t03 top of partition stud mtl deck sheathing 6 above clg",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T07_TOP OF PARTITION @ ACOUSTICAL CEILING",
+          "tag": "SD-PART",
+          "normTitle": "a t07 top of partition acoustical ceiling",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T08_TOP OF PARTITION @ GYPSUM CEILING",
+          "tag": "SD-PART",
+          "normTitle": "a t08 top of partition gypsum ceiling",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T09_TOP OF PARTITION @ WOOD CAP",
+          "tag": "SD-PART",
+          "normTitle": "a t09 top of partition wood cap",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T10_TOP OF PARTITION @ GYPSUM CAP",
+          "tag": "SD-PART",
+          "normTitle": "a t10 top of partition gypsum cap",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "BLOCKING CONNECTION @ JOISTS",
+          "tag": "SD-PART",
+          "normTitle": "blocking connection joists",
+          "cad": 0,
+          "grp": 2
+        },
+        {
+          "viewName": "BRACING CONNECTION @ TOP OF WALL",
+          "tag": "SD-PART",
+          "normTitle": "bracing connection top of wall",
+          "cad": 0,
+          "grp": 4
+        },
+        {
+          "viewName": "D-B01_BOTTOM OF PARTITION @ SLAB",
+          "tag": "SD-PART",
+          "normTitle": "d b01 bottom of partition slab",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "D-T03_STUD @ DECK",
+          "tag": "SD-PART",
+          "normTitle": "d t03 stud deck",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "D-T07_WALL @ ACOUSTICAL CEILING",
+          "tag": "SD-PART",
+          "normTitle": "d t07 wall acoustical ceiling",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "D-T08_WALL @ GYPSUM CEILING",
+          "tag": "SD-PART",
+          "normTitle": "d t08 wall gypsum ceiling",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "DT-PTN-DEMISING/EXISTING CEILING",
+          "tag": "SD-PART",
+          "normTitle": "dt ptn demising existing ceiling",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "DT-PTN-DEMISING/EXISTING RETROFIT",
+          "tag": "SD-PART",
+          "normTitle": "dt ptn demising existing retrofit",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "F-B01_BOTTOM OF PARTITION @ SLAB",
+          "tag": "SD-PART",
+          "normTitle": "f b01 bottom of partition slab",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "F-T03_STUD @ DECK",
+          "tag": "SD-PART",
+          "normTitle": "f t03 stud deck",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "F-T08_WALL @ GYPSUM CEILING",
+          "tag": "SD-PART",
+          "normTitle": "f t08 wall gypsum ceiling",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "FRAMED GLASS",
+          "tag": "SD-PART",
+          "normTitle": "framed glass",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "FRAMELESS CLERESTORY",
+          "tag": "SD-PART",
+          "normTitle": "frameless clerestory",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "FRAMELESS GLASS PARTITION",
+          "tag": "SD-PART",
+          "normTitle": "frameless glass partition",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "Head of Wall 01",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 01",
+          "cad": 0,
+          "grp": 4
+        },
+        {
+          "viewName": "Head of Wall 02",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 02",
+          "cad": 0,
+          "grp": 8
+        },
+        {
+          "viewName": "Head of Wall 03",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 03",
+          "cad": 0,
+          "grp": 5
+        },
+        {
+          "viewName": "Head of Wall 13",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 13",
+          "cad": 0,
+          "grp": 6
+        },
+        {
+          "viewName": "Head of Wall 14",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 14",
+          "cad": 0,
+          "grp": 4
+        },
+        {
+          "viewName": "Head of Wall 4",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 4",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "Head of Wall 5",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 5",
+          "cad": 0,
+          "grp": 2
+        },
+        {
+          "viewName": "Head of Wall 6",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 6",
+          "cad": 0,
+          "grp": 8
+        },
+        {
+          "viewName": "Head of Wall 7",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 7",
+          "cad": 0,
+          "grp": 5
+        },
+        {
+          "viewName": "Head of Wall 8",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 8",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "Head of Wall 9",
+          "tag": "SD-PART",
+          "normTitle": "head of wall 9",
+          "cad": 0,
+          "grp": 1
+        },
+        {
+          "viewName": "Head of Wall10",
+          "tag": "SD-PART",
+          "normTitle": "head of wall10",
+          "cad": 0,
+          "grp": 4
+        },
+        {
+          "viewName": "Head of Wall11",
+          "tag": "SD-PART",
+          "normTitle": "head of wall11",
+          "cad": 0,
+          "grp": 1
+        },
+        {
+          "viewName": "Head of Wall12",
+          "tag": "SD-PART",
+          "normTitle": "head of wall12",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "Head of Wall16",
+          "tag": "SD-PART",
+          "normTitle": "head of wall16",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "Head of Wall20",
+          "tag": "SD-PART",
+          "normTitle": "head of wall20",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "K-B01_BOTTOM OF PARTITION @ SLAB",
+          "tag": "SD-PART",
+          "normTitle": "k b01 bottom of partition slab",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "K-B02_BOTTOM OF PARTITION @ SLAB - 1 HR",
+          "tag": "SD-PART",
+          "normTitle": "k b02 bottom of partition slab 1 hr",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "K-T08_TOP OF PARTITION @ GYPSUM CEILING",
+          "tag": "SD-PART",
+          "normTitle": "k t08 top of partition gypsum ceiling",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "LOW WALL",
+          "tag": "SD-PART",
+          "normTitle": "low wall",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "STANDARD CLVBD METAL STUD NON-BEARING PARTITION DETAIL",
+          "tag": "SD-PART",
+          "normTitle": "standard clvbd metal stud non bearing partition detail",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "TUNNEL CORRIDOR",
+          "tag": "SD-PART",
+          "normTitle": "tunnel corridor",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "WALL NICHE",
+          "tag": "SD-PART",
+          "normTitle": "wall niche",
+          "cad": 0,
+          "grp": 0
+        }
+      ]
+    },
+    {
+      "relPath": "SD/06. Details/SD_Seed_C.I.P._R20.rvt",
+      "views": [
+        {
+          "viewName": "ACOUSTIC WALL JUNCTION BOX",
+          "tag": "SD-CIP",
+          "normTitle": "acoustic wall junction box",
+          "cad": 0,
+          "grp": 0
+        }
+      ]
+    },
+    {
+      "relPath": "SD/06. Details/SD_Seed_Details_R26.rvt",
+      "views": [
+        {
+          "viewName": "1-HR RATED STEEL COLUMN",
+          "tag": "SD-SEED",
+          "normTitle": "1 hr rated steel column",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PLAN DETAIL -1HR SHAFT",
+          "tag": "SD-SEED",
+          "normTitle": "1hr shaft",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C#A SERIES HEAD OF WALL PARALLEL TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "c a series head of wall parallel to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C#A SERIES HEAD OF WALL PERPENDICULAR TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "c a series head of wall perpendicular to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C SERIES BASE OF WALL",
+          "tag": "SD-SEED",
+          "normTitle": "c series base of wall",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "C SERIES PARTITION PLAN",
+          "tag": "SD-SEED",
+          "normTitle": "c series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PLAN DETAIL - EXTERIOR WALL, POCKET DOOR AND SHAFT WALL",
+          "tag": "SD-SEED",
+          "normTitle": "exterior wall pocket door and shaft wall",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "FURRING WALL AT EXTERIOR - TYPICAL",
+          "tag": "SD-SEED",
+          "normTitle": "furring wall at exterior typical",
+          "cad": 0,
+          "grp": 10
+        },
+        {
+          "viewName": "H SERIES PARTITION PLAN",
+          "tag": "SD-SEED",
+          "normTitle": "h series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "HEAD OF WALL SERIES 'T' PARALLEL TO TRUSS.",
+          "tag": "SD-SEED",
+          "normTitle": "head of wall series t parallel to truss",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "HEAD OF WALL SERIES 'T' PERPENDICULAR TO TRUSS",
+          "tag": "SD-SEED",
+          "normTitle": "head of wall series t perpendicular to truss",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "N#A SERIES HEAD OF WALL PARALLEL TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "n a series head of wall parallel to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "N#A SERIES HEAD OF WALL PERPENDICULAR TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "n a series head of wall perpendicular to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "N#B SERIES HEAD OF WALL PARALLEL TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "n b series head of wall parallel to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "N#B SERIES HEAD OF WALL PERPENDICULAR TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "n b series head of wall perpendicular to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "N#N SERIES HEAD OF WALL PARALLEL TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "n n series head of wall parallel to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "N#N SERIES HEAD OF WALL PERPENDICULAR TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "n n series head of wall perpendicular to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "N SERIES BASE OF WALL",
+          "tag": "SD-SEED",
+          "normTitle": "n series base of wall",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "N SERIES PARTITION PLAN",
+          "tag": "SD-SEED",
+          "normTitle": "n series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "NEW PARTITION AT (E) CURTAIN WALL TYP",
+          "tag": "SD-SEED",
+          "normTitle": "new partition at e curtain wall typ",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE A (NON-RATED)",
+          "tag": "SD-SEED",
+          "normTitle": "partition type a non rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE A (NON-RATED - THRU FLOOR)",
+          "tag": "SD-SEED",
+          "normTitle": "partition type a non rated thru floor",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE A (PARTIAL HEIGHT)",
+          "tag": "SD-SEED",
+          "normTitle": "partition type a partial height",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE B (2HR RATED)",
+          "tag": "SD-SEED",
+          "normTitle": "partition type b 2hr rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE C (NON-RATED)",
+          "tag": "SD-SEED",
+          "normTitle": "partition type c non rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE D (NON-RATED)",
+          "tag": "SD-SEED",
+          "normTitle": "partition type d non rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE D (UNDERPIN)",
+          "tag": "SD-SEED",
+          "normTitle": "partition type d underpin",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE J (2 HR SHAFT)",
+          "tag": "SD-SEED",
+          "normTitle": "partition type j 2 hr shaft",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "PARTITION TYPE M (NON-RATED",
+          "tag": "SD-SEED",
+          "normTitle": "partition type m non rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "R#B SERIES HEAD OF WALL PARALLEL TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "r b series head of wall parallel to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "R#B SERIES HEAD OF WALL PERPENDICULAR TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "r b series head of wall perpendicular to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "R#N SERIES HEAD OF WALL PARALLEL TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "r n series head of wall parallel to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "R#N SERIES HEAD OF WALL PERPENDICULAR TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "r n series head of wall perpendicular to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "R SERIES BASE OF WALL",
+          "tag": "SD-SEED",
+          "normTitle": "r series base of wall",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "R SERIES PARTITION PLAN",
+          "tag": "SD-SEED",
+          "normTitle": "r series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "S#B SERIES HEAD OF WALL PARALLEL TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "s b series head of wall parallel to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "S#B SERIES HEAD OF WALL PERPENDICULAR TO JOIST",
+          "tag": "SD-SEED",
+          "normTitle": "s b series head of wall perpendicular to joist",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "S SERIES BASE OF WALL",
+          "tag": "SD-SEED",
+          "normTitle": "s series base of wall",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "S SERIES PARTITION PLAN",
+          "tag": "SD-SEED",
+          "normTitle": "s series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "SECTOIN DETAIL -1HR SHAFT HEAD & SILL",
+          "tag": "SD-SEED",
+          "normTitle": "sectoin detail 1hr shaft head sill",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "T SERIES BASE OF WALL",
+          "tag": "SD-SEED",
+          "normTitle": "t series base of wall",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "T SERIES BASE OF WALL AT INTERMEDIATE FLOOR",
+          "tag": "SD-SEED",
+          "normTitle": "t series base of wall at intermediate floor",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "T SERIES PARTITION PLAN",
+          "tag": "SD-SEED",
+          "normTitle": "t series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "U SERIES BASE OF WALL",
+          "tag": "SD-SEED",
+          "normTitle": "u series base of wall",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "U SERIES PARTITION PLAN",
+          "tag": "SD-SEED",
+          "normTitle": "u series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "WALL BASE AT FURRED WALL GRID M1-5",
+          "tag": "SD-SEED",
+          "normTitle": "wall base at furred wall grid m1 5",
+          "cad": 0,
+          "grp": 1
+        },
+        {
+          "viewName": "WALL BASE AT FURRED WALL LOBBY BAR",
+          "tag": "SD-SEED",
+          "normTitle": "wall base at furred wall lobby bar",
+          "cad": 0,
+          "grp": 0
+        }
+      ]
+    },
+    {
+      "relPath": "SD/06. Details/SD_Seed_Steel_R20.rvt",
+      "views": [
+        {
+          "viewName": "A-B01_BOTTOM OF PARTITION @ SLAB",
+          "tag": "SD-STL",
+          "normTitle": "a b01 bottom of partition slab",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-B02_BOTTOM OF PARTITION @ SLAB - 1 HR",
+          "tag": "SD-STL",
+          "normTitle": "a b02 bottom of partition slab 1 hr",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T02_TOP OF PARTITION @ MTL DECK - RATED",
+          "tag": "SD-STL",
+          "normTitle": "a t02 top of partition mtl deck rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T03_TOP OF PARTITION- STUD @ MTL DECK SHEATHING 6\" ABOVE CLG",
+          "tag": "SD-STL",
+          "normTitle": "a t03 top of partition stud mtl deck sheathing 6 above clg",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "A-T06_TOP OF PARTITION- STUD @ SLAB",
+          "tag": "SD-STL",
+          "normTitle": "a t06 top of partition stud slab",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "B-B02_BOTTOM OF PARTITION @ SLAB - 2 HR",
+          "tag": "SD-STL",
+          "normTitle": "b b02 bottom of partition slab 2 hr",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "B-B02_BOTTOM OF PARTITION @ SLAB - 2 HR1",
+          "tag": "SD-STL",
+          "normTitle": "b b02 bottom of partition slab 2 hr1",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "B-T05_TOP OF PARTITION @ SLAB - RATED",
+          "tag": "SD-STL",
+          "normTitle": "b t05 top of partition slab rated",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "B-T05_TOP OF PARTITION @ SLAB - RATED1",
+          "tag": "SD-STL",
+          "normTitle": "b t05 top of partition slab rated1",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "D-B01_BOTTOM OF PARTITION @ SLAB",
+          "tag": "SD-STL",
+          "normTitle": "d b01 bottom of partition slab",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "F SERIES PARTITION PLAN",
+          "tag": "SD-STL",
+          "normTitle": "f series partition plan",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "J-B02_BOTTOM OF PARTIOTON @ SLAB - 2 HR",
+          "tag": "SD-STL",
+          "normTitle": "j b02 bottom of partioton slab 2 hr",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "J-B02_BOTTOM OF PARTITION @ SLAB - 2 HR",
+          "tag": "SD-STL",
+          "normTitle": "j b02 bottom of partition slab 2 hr",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "J-T01_RATED SHAFT WALL @ DECK",
+          "tag": "SD-STL",
+          "normTitle": "j t01 rated shaft wall deck",
+          "cad": 0,
+          "grp": 2
+        },
+        {
+          "viewName": "K-T08_TOP OF PARTITION @ GYPSUM CEILING",
+          "tag": "SD-STL",
+          "normTitle": "k t08 top of partition gypsum ceiling",
+          "cad": 0,
+          "grp": 1
+        },
+        {
+          "viewName": "STANDARD CLVBD METAL STUD NON-BEARING PARTITION DETAIL",
+          "tag": "SD-STL",
+          "normTitle": "standard clvbd metal stud non bearing partition detail",
+          "cad": 0,
+          "grp": 0
+        }
+      ]
+    },
+    {
+      "relPath": "SD/06. Details/SD_Seed_Tilt-Up._R20.rvt",
+      "views": [
+        {
+          "viewName": "SHAFT FRAMING AT ROOF",
+          "tag": "SD-TILT",
+          "normTitle": "shaft framing at roof",
+          "cad": 0,
+          "grp": 0
+        }
+      ]
+    },
+    {
+      "relPath": "SD/06. Details/Work 1 Common Details_R26.rvt",
+      "views": [
+        {
+          "viewName": "PARTITION AT MULLION",
+          "tag": "WORK1",
+          "normTitle": "partition at mullion",
+          "cad": 0,
+          "grp": 0
+        },
+        {
+          "viewName": "partition penetration detail",
+          "tag": "WORK1",
+          "normTitle": "partition penetration detail",
+          "cad": 0,
+          "grp": 0
+        }
+      ]
+    }
+  ],
+  "singleFiles": [
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type A/C1010.AB01 - A B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AB01 - A B01",
+      "normTitle": "a b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type A/C1010.AB02 - A B02.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AB02 - A B02",
+      "normTitle": "a b02"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type A/C1010.AB03 - A B03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AB03 - A B03",
+      "normTitle": "a b03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type A/C1010.AB04 - A B04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AB04 - A B04",
+      "normTitle": "a b04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type A/C1010.AB05 - A B05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AB05 - A B05",
+      "normTitle": "a b05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type A/C1010.AB06 - A B06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AB06 - A B06",
+      "normTitle": "a b06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type A/C1010.AB07 - A B07.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AB07 - A B07",
+      "normTitle": "a b07"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type B/C1010.BB01 - B B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BB01 - B B01",
+      "normTitle": "b b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type B/C1010.BB02 - B B02.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BB02 - B B02",
+      "normTitle": "b b02"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type B/C1010.BB03 - B B03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BB03 - B B03",
+      "normTitle": "b b03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type B/C1010.BB04 - B B04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BB04 - B B04",
+      "normTitle": "b b04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type B/C1010.BB05 - B B05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BB05 - B B05",
+      "normTitle": "b b05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type B/C1010.BB06 - B B06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BB06 - B B06",
+      "normTitle": "b b06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type C/C1010.CB01 - C B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.CB01 - C B01",
+      "normTitle": "c b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type C/C1010.CB02 - C B02.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.CB02 - C B02",
+      "normTitle": "c b02"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type C/C1010.CB03 - C B03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.CB03 - C B03",
+      "normTitle": "c b03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type C/C1010.CB04 - C B04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.CB04 - C B04",
+      "normTitle": "c b04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type C/C1010.CB05 - C B05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.CB05 - C B05",
+      "normTitle": "c b05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type C/C1010.CB06 - C B06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.CB06 - C B06",
+      "normTitle": "c b06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type D/C1010.DB01 - D B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DB01 - D B01",
+      "normTitle": "d b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type D/C1010.DB03 - D B03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DB03 - D B03",
+      "normTitle": "d b03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type D/C1010.DB05 - D B05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DB05 - D B05",
+      "normTitle": "d b05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type E/C1010.EB01 - E B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.EB01 - E B01",
+      "normTitle": "e b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type E/C1010.EB03 - E B03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.EB03 - E B03",
+      "normTitle": "e b03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type E/C1010.EB05 - E B05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.EB05 - E B05",
+      "normTitle": "e b05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type F/C1010.FB01 - F B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.FB01 - F B01",
+      "normTitle": "f b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type G/C1010.GB01 - G B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.GB01 - G B01",
+      "normTitle": "g b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type H/C1010.HB01 - H B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.HB01 - H B01",
+      "normTitle": "h b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type H/C1010.HB03 - H B03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.HB03 - H B03",
+      "normTitle": "h b03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type H/C1010.HB05 - H B05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.HB05 - H B05",
+      "normTitle": "h b05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type J/C1010.JB01 - J B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JB01 - J B01",
+      "normTitle": "j b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type J/C1010.JB02 - J B02.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JB02 - J B02",
+      "normTitle": "j b02"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type J/C1010.JB03 - J B03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JB03 - J B03",
+      "normTitle": "j b03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type J/C1010.JB04 - J B04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JB04 - J B04",
+      "normTitle": "j b04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type J/C1010.JB05 - J B05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JB05 - J B05",
+      "normTitle": "j b05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type J/C1010.JB06 - J B06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JB06 - J B06",
+      "normTitle": "j b06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type J/C1010.JB07 - J B07.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JB07 - J B07",
+      "normTitle": "j b07"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type K/C1010.KB01 - K B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.KB01 - K B01",
+      "normTitle": "k b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type K/C1010.KB02 - K B02.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.KB02 - K B02",
+      "normTitle": "k b02"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type L/C1010.LB01 - L B01.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.LB01 - L B01",
+      "normTitle": "l b01"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Bottom/Type L/C1010.LB02 - L B02.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.LB02 - L B02",
+      "normTitle": "l b02"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type A/C1010.AP01 - A SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AP01 - A SERIES PARTITION PLAN",
+      "normTitle": "a series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type B/C1010.BP01 - B SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BP01 - B SERIES PARTITION PLAN",
+      "normTitle": "b series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type C/C1010.CP01 - C SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.CP01 - C SERIES PARTITION PLAN",
+      "normTitle": "c series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type D/C1010.DP01 - D SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DP01 - D SERIES PARTITION PLAN",
+      "normTitle": "d series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type E/C1010.EP01 - E SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.EP01 - E SERIES PARTITION PLAN",
+      "normTitle": "e series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type F/C1010.FP01 - F SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.FP01 - F SERIES PARTITION PLAN",
+      "normTitle": "f series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type G/C1010.GP01 - G SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.GP01 - G SERIES PARTITION PLAN",
+      "normTitle": "g series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type H/C1010.HP01 - H SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.HP01 - H SERIES PARTITION PLAN",
+      "normTitle": "h series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type J/C1010.JP01 - J SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JP01 - J SERIES PARTITION PLAN",
+      "normTitle": "j series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type K/C1010.KP01 - K SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.KP01 - K SERIES PARTITION PLAN",
+      "normTitle": "k series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Plan/Type L/C1010.LP01 - L SERIES PARTITION PLAN.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.LP01 - L SERIES PARTITION PLAN",
+      "normTitle": "l series partition plan"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type A/C1010.AT03 - A T03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AT03 - A T03",
+      "normTitle": "a t03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type A/C1010.AT04 - A T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AT04 - A T04",
+      "normTitle": "a t04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type A/C1010.AT05 - A T05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AT05 - A T05",
+      "normTitle": "a t05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type A/C1010.AT06 - A T06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AT06 - A T06",
+      "normTitle": "a t06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type A/C1010.AT07 - A T07.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AT07 - A T07",
+      "normTitle": "a t07"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type A/C1010.AT08 - A T08.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.AT08 - A T08",
+      "normTitle": "a t08"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type B/C1010.BT04 - B T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BT04 - B T04",
+      "normTitle": "b t04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type B/C1010.BT05 - B T05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.BT05 - B T05",
+      "normTitle": "b t05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type C/C1010.CT04 - C T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.CT04 - C T04",
+      "normTitle": "c t04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type D/C1010.DT03 - D T03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DT03 - D T03",
+      "normTitle": "d t03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type D/C1010.DT04 - D T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DT04 - D T04",
+      "normTitle": "d t04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type D/C1010.DT06 - D T06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DT06 - D T06",
+      "normTitle": "d t06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type D/C1010.DT07 - D T07.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DT07 - D T07",
+      "normTitle": "d t07"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type D/C1010.DT08 - D T08.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.DT08 - D T08",
+      "normTitle": "d t08"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type E/C1010.ET04 - E T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.ET04 - E T04",
+      "normTitle": "e t04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type F/C1010.FT03 - F T03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.FT03 - F T03",
+      "normTitle": "f t03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type F/C1010.FT06 - F T06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.FT06 - F T06",
+      "normTitle": "f t06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type F/C1010.FT08 - F T08.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.FT08 - F T08",
+      "normTitle": "f t08"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type G/C1010.GT03 - G T03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.GT03 - G T03",
+      "normTitle": "g t03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type G/C1010.GT04 - G T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.GT04 - G T04",
+      "normTitle": "g t04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type G/C1010.GT06 - G T06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.GT06 - G T06",
+      "normTitle": "g t06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type G/C1010.GT07 - G T07.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.GT07 - G T07",
+      "normTitle": "g t07"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type G/C1010.GT08 - G T08.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.GT08 - G T08",
+      "normTitle": "g t08"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type H/C1010.HT06 - H T06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.HT06 - H T06",
+      "normTitle": "h t06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type J/C1010.JT04 - J T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JT04 - J T04",
+      "normTitle": "j t04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type J/C1010.JT05 - J T05.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.JT05 - J T05",
+      "normTitle": "j t05"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type K/C1010.KT03 - K T03.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.KT03 - K T03",
+      "normTitle": "k t03"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type K/C1010.KT04 - K T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.KT04 - K T04",
+      "normTitle": "k t04"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type K/C1010.KT06 - K T06.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.KT06 - K T06",
+      "normTitle": "k t06"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type K/C1010.KT08 - K T08.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.KT08 - K T08",
+      "normTitle": "k t08"
+    },
+    {
+      "sourceType": "single_rvt",
+      "relPath": "US Details/Partitions/Top/Type L/C1010.LT04 - L T04.rvt",
+      "container": "US Details/Partitions",
+      "tag": "US",
+      "viewName": "",
+      "displayHint": "C1010.LT04 - L T04",
+      "normTitle": "l t04"
+    }
+  ]
+}

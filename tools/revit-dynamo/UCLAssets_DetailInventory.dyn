@@ -1,0 +1,408 @@
+{
+  "Uuid": "a9d0b1e2-6c44-4d9f-b85a-202612280001",
+  "IsCustomNode": false,
+  "Description": "UCLAssets Revit Detail Library Deep Inventory - non-destructively scans single-detail and multi-view container .rvt files to export detail-inventory.json for duplicate triage and graphic-standard auditing.",
+  "Name": "UCLAssets_DetailInventory",
+  "ElementResolver": {
+    "ResolutionMap": {}
+  },
+  "Inputs": [],
+  "Outputs": [],
+  "Nodes": [
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "InputValue": "",
+      "Id": "5c48f08c480ee0ffe603d418718ae29d",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "d70954c590a3a43878dca2a2415e8b4d",
+          "Name": "",
+          "Description": "String",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Creates a string."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.StringInput, CoreNodeModels",
+      "NodeType": "StringInputNode",
+      "InputValue": "",
+      "Id": "6bb1c4fa41c5fa1e3169a460a9eefcc7",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "550f80f88dbe65745140e577ff5a5899",
+          "Name": "",
+          "Description": "String",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Creates a string."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "InputValue": true,
+      "Id": "d86deb3c341ff685ecce21a95ff6d553",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "862601aa779620d794a4079bf72f29e1",
+          "Name": "",
+          "Description": "Boolean",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Selection between true and false."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "InputValue": false,
+      "Id": "061f86f64f2fb4429d2af0a2b2748839",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "460251cf5f9fe7aac7f30fa9d05e8890",
+          "Name": "",
+          "Description": "Boolean",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Selection between true and false."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.BoolSelector, CoreNodeModels",
+      "NodeType": "BooleanInputNode",
+      "InputValue": false,
+      "Id": "180842712f23920a08bd14b2c12752b0",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "a417af92c978bcfc152c758c312cdf50",
+          "Name": "",
+          "Description": "Boolean",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Selection between true and false."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Input.DoubleInput, CoreNodeModels",
+      "NodeType": "NumberInputNode",
+      "NumberType": "Double",
+      "InputValue": 100,
+      "Id": "4ac9a59c927bf8e47b8a7cdc6d50c83a",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "4f343bb2281a33df61d6ec8b8b8e040e",
+          "Name": "",
+          "Description": "Double",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Creates a number"
+    },
+    {
+      "ConcreteType": "PythonNodeModels.PythonNode, PythonNodeModels",
+      "Code": "\"\"\"\r\nUCLAssets \u2014 Revit Detail Library Deep Inventory Exporter (Dynamo Python Node)\r\nCompatible with Autodesk Revit 2020 - 2027 (CPython3, PythonNet3, IronPython 2.7).\r\n\r\nWhat it does (100% NON-DESTRUCTIVE \u2014 opens files read-only/detached, closes without saving):\r\n  1. Recursively scans IN[0] (sourceFolder) for .rvt files (skipping numbered backups\r\n     like Name.0001.rvt, *_backup folders, Revit_temp, thumbs/ops/locks, and optionally Archive).\r\n  2. Computes file size, SHA-256 byte hash, and Revit version (via BasicFileInfo).\r\n  3. Opens each .rvt detached with all worksets closed and modal dialogs auto-dismissed.\r\n  4. Iterates over EVERY non-template Drafting View in the file (works for both\r\n     single-detail .rvt files AND multi-view container .rvt files) and extracts:\r\n       - View name, Drafting View Type, Scale, Title on Sheet, placed Sheet Numbers\r\n       - Element counts: total elements, detail lines, detail groups, CAD imports, raster images\r\n       - All Text Notes, Tag/Keynote texts, Detail Components (Family : Type),\r\n         Filled Region types, Line Styles, and Text Styles used in the view\r\n       - A deterministic 16-char `contentHash` for fast cross-file duplicate detection\r\n  5. Writes one consolidated `detail-inventory.json` (checkpointed every 10 files)\r\n     and a live `_detail_inventory_log.txt` progress log.\r\n  6. Supports IN[5] (maxFilesPerRun) so huge libraries (1,000+ files) can be scanned\r\n     in safe batches \u2014 just click Run again to resume where the previous batch stopped.\r\n\r\nDynamo Node Inputs:\r\n  IN[0] (string): Source folder path containing .rvt detail files / containers\r\n  IN[1] (string): Optional output folder for detail-inventory.json (blank = IN[0] root)\r\n  IN[2] (bool):   Skip _Archive / Archive folders (default True)\r\n  IN[3] (bool):   Run Inventory toggle (set True to execute)\r\n  IN[4] (bool):   Overwrite existing entries (default False \u2014 enables automatic resume)\r\n  IN[5] (int):    Max files to process per run (default 100; 0 = unlimited)\r\n\"\"\"\r\n\r\nimport datetime\r\nimport hashlib\r\nimport json\r\nimport os\r\nimport re\r\nimport clr\r\nimport System\r\n\r\nclr.AddReference(\"RevitAPI\")\r\nclr.AddReference(\"RevitServices\")\r\n\r\nimport Autodesk.Revit.DB as DB\r\nfrom Autodesk.Revit.DB import (\r\n    BasicFileInfo,\r\n    BuiltInParameter,\r\n    CurveElement,\r\n    DetachFromCentralOption,\r\n    FamilyInstance,\r\n    FilledRegion,\r\n    FilteredElementCollector,\r\n    Group,\r\n    ImportInstance,\r\n    IndependentTag,\r\n    ModelPathUtils,\r\n    OpenOptions,\r\n    TextNote,\r\n    View,\r\n    ViewDrafting,\r\n    ViewSheet,\r\n    ViewType,\r\n    WorksetConfiguration,\r\n    WorksetConfigurationOption,\r\n)\r\nfrom RevitServices.Persistence import DocumentManager\r\n\r\nsource_folder = IN[0] if len(IN) > 0 and IN[0] else \"\"\r\noutput_folder = IN[1] if len(IN) > 1 and IN[1] else \"\"\r\nskip_archive = bool(IN[2]) if len(IN) > 2 and IN[2] is not None else True\r\nrun_inventory = bool(IN[3]) if len(IN) > 3 else False\r\noverwrite = bool(IN[4]) if len(IN) > 4 else False\r\ntry:\r\n    max_files = int(IN[5]) if len(IN) > 5 and IN[5] is not None and str(IN[5]).strip() != \"\" else 100\r\nexcept Exception:\r\n    max_files = 100\r\nif max_files < 0:\r\n    max_files = 0\r\n\r\nINVENTORY_FILENAME = \"detail-inventory.json\"\r\nLOG_FILENAME = \"_detail_inventory_log.txt\"\r\n\r\nSKIP_DIR_NAMES = set([\r\n    \"revit_temp\",\r\n    \"thumbs\",\r\n    \"ops\",\r\n    \"locks\",\r\n    \"_quarantine\",\r\n    \".git\",\r\n    \"node_modules\",\r\n])\r\n\r\nARCHIVE_DIR_NAMES = set([\r\n    \"archive\",\r\n    \"_archive\",\r\n    \"old\",\r\n    \"_old\",\r\n])\r\n\r\nIMAGE_INSTANCE_CLS = getattr(DB, \"ImageInstance\", None)\r\nWS_RE = re.compile(r\"\\s+\")\r\n\r\n\r\ndef safe_str(val):\r\n    try:\r\n        return str(val).strip() if val is not None else \"\"\r\n    except Exception:\r\n        return \"\"\r\n\r\n\r\ndef _utc_now_iso():\r\n    try:\r\n        return datetime.datetime.utcnow().strftime(\"%Y-%m-%dT%H:%M:%SZ\")\r\n    except Exception:\r\n        return \"\"\r\n\r\n\r\ndef _norm_path(p):\r\n    try:\r\n        return os.path.normcase(os.path.abspath(p))\r\n    except Exception:\r\n        return \"\"\r\n\r\n\r\ndef _rel_key(base_root, full_src):\r\n    try:\r\n        rel = os.path.relpath(full_src, base_root)\r\n    except Exception:\r\n        rel = os.path.basename(full_src)\r\n    return rel.replace(\"\\\\\", \"/\")\r\n\r\n\r\ndef _sha256_file(file_path):\r\n    try:\r\n        h = hashlib.sha256()\r\n        with open(file_path, \"rb\") as fp:\r\n            while True:\r\n                chunk = fp.read(1048576)\r\n                if not chunk:\r\n                    break\r\n                h.update(chunk)\r\n        return h.hexdigest()\r\n    except Exception:\r\n        return \"\"\r\n\r\n\r\ndef _norm_text_for_hash(s):\r\n    return WS_RE.sub(\" \", safe_str(s).lower()).strip()\r\n\r\n\r\ndef _compute_view_content_hash(text_notes, tag_texts, detail_items, filled_regions, line_count):\r\n    payload = {\r\n        \"t\": sorted(set(_norm_text_for_hash(x) for x in text_notes if _norm_text_for_hash(x))),\r\n        \"g\": sorted(set(_norm_text_for_hash(x) for x in tag_texts if _norm_text_for_hash(x))),\r\n        \"d\": sorted(set(x.lower() for x in detail_items)),\r\n        \"f\": sorted(set(x.lower() for x in filled_regions)),\r\n        \"l\": int(line_count),\r\n    }\r\n    raw = json.dumps(payload, sort_keys=True, separators=(\",\", \":\")).encode(\"utf-8\")\r\n    return hashlib.sha256(raw).hexdigest()[:16]\r\n\r\n\r\ndef _load_inventory(db_path, source_root):\r\n    default_db = {\r\n        \"schemaVersion\": 1,\r\n        \"sourceRoot\": source_root,\r\n        \"updatedAt\": _utc_now_iso(),\r\n        \"files\": {},\r\n    }\r\n    if not os.path.exists(db_path):\r\n        return default_db\r\n    try:\r\n        with open(db_path, \"r\") as fp:\r\n            loaded = json.loads(fp.read())\r\n        if isinstance(loaded, dict) and isinstance(loaded.get(\"files\"), dict):\r\n            return {\r\n                \"schemaVersion\": 1,\r\n                \"sourceRoot\": source_root or loaded.get(\"sourceRoot\", \"\"),\r\n                \"updatedAt\": _utc_now_iso(),\r\n                \"files\": loaded[\"files\"],\r\n            }\r\n    except Exception:\r\n        pass\r\n    return default_db\r\n\r\n\r\ndef _save_inventory(db_path, db_obj):\r\n    try:\r\n        db_obj[\"updatedAt\"] = _utc_now_iso()\r\n        payload = json.dumps(db_obj, indent=2, sort_keys=True)\r\n        tmp_path = db_path + \".tmp\"\r\n        try:\r\n            with open(tmp_path, \"w\") as fp:\r\n                fp.write(payload)\r\n            if os.path.exists(db_path):\r\n                try:\r\n                    os.remove(db_path)\r\n                except Exception:\r\n                    pass\r\n            os.rename(tmp_path, db_path)\r\n            return True\r\n        except Exception:\r\n            try:\r\n                if os.path.exists(tmp_path):\r\n                    os.remove(tmp_path)\r\n            except Exception:\r\n                pass\r\n            with open(db_path, \"w\") as fp:\r\n                fp.write(payload)\r\n            return True\r\n    except Exception:\r\n        return False\r\n\r\n\r\ndef _write_log(log_fp, msg):\r\n    if log_fp is None:\r\n        return\r\n    try:\r\n        log_fp.write(msg + \"\\n\")\r\n        log_fp.flush()\r\n    except Exception:\r\n        pass\r\n\r\n\r\ndef _on_dialog_box_showing(sender, args):\r\n    try:\r\n        args.OverrideResult(1)\r\n    except Exception:\r\n        pass\r\n\r\n\r\ndef _should_skip_dir(dir_name, skip_arch):\r\n    low = dir_name.strip().lower()\r\n    if low in SKIP_DIR_NAMES:\r\n        return True\r\n    if low.endswith(\"_backup\"):\r\n        return True\r\n    if skip_arch and low in ARCHIVE_DIR_NAMES:\r\n        return True\r\n    return False\r\n\r\n\r\ndef _elem_name(elem):\r\n    if elem is None:\r\n        return \"\"\r\n    try:\r\n        nm = safe_str(DB.Element.Name.GetValue(elem))\r\n        if nm:\r\n            return nm\r\n    except Exception:\r\n        pass\r\n    try:\r\n        nm = safe_str(elem.Name)\r\n        if nm:\r\n            return nm\r\n    except Exception:\r\n        pass\r\n    for bip in (BuiltInParameter.ALL_MODEL_TYPE_NAME, BuiltInParameter.SYMBOL_NAME_PARAM):\r\n        try:\r\n            p = elem.get_Parameter(bip)\r\n            if p is not None:\r\n                nm = safe_str(p.AsString())\r\n                if nm:\r\n                    return nm\r\n        except Exception:\r\n            pass\r\n    return \"\"\r\n\r\n\r\ndef _extract_drafting_view_info(doc, view, view_to_sheets):\r\n    view_name = _elem_name(view)\r\n    view_type_name = \"\"\r\n    try:\r\n        vt = doc.GetElement(view.GetTypeId())\r\n        view_type_name = _elem_name(vt)\r\n    except Exception:\r\n        pass\r\n\r\n    scale = 0\r\n    try:\r\n        scale = int(view.Scale)\r\n    except Exception:\r\n        pass\r\n\r\n    title_on_sheet = \"\"\r\n    try:\r\n        p = view.get_Parameter(BuiltInParameter.VIEW_DESCRIPTION)\r\n        if p is not None:\r\n            title_on_sheet = safe_str(p.AsString())\r\n    except Exception:\r\n        pass\r\n\r\n    text_notes = []\r\n    text_styles = set()\r\n    try:\r\n        for tn in FilteredElementCollector(doc, view.Id).OfClass(TextNote):\r\n            txt = safe_str(tn.Text)\r\n            if txt:\r\n                text_notes.append(txt)\r\n            try:\r\n                tnt = doc.GetElement(tn.GetTypeId())\r\n                nm = _elem_name(tnt)\r\n                if nm:\r\n                    text_styles.add(nm)\r\n            except Exception:\r\n                pass\r\n    except Exception:\r\n        pass\r\n\r\n    tag_texts = []\r\n    try:\r\n        for tg in FilteredElementCollector(doc, view.Id).OfClass(IndependentTag):\r\n            txt = safe_str(tg.TagText)\r\n            if txt:\r\n                tag_texts.append(txt)\r\n    except Exception:\r\n        pass\r\n\r\n    filled_regions = set()\r\n    try:\r\n        for fr in FilteredElementCollector(doc, view.Id).OfClass(FilledRegion):\r\n            try:\r\n                frt = doc.GetElement(fr.GetTypeId())\r\n                nm = _elem_name(frt)\r\n                if nm:\r\n                    filled_regions.add(nm)\r\n            except Exception:\r\n                pass\r\n    except Exception:\r\n        pass\r\n\r\n    detail_items = set()\r\n    try:\r\n        for fi in FilteredElementCollector(doc, view.Id).OfClass(FamilyInstance):\r\n            try:\r\n                sym = fi.Symbol\r\n                if sym is not None:\r\n                    fam_name = safe_str(sym.FamilyName)\r\n                    if not fam_name:\r\n                        try:\r\n                            fam_name = _elem_name(sym.Family)\r\n                        except Exception:\r\n                            fam_name = \"\"\r\n                    typ_name = _elem_name(sym)\r\n                    label = \"{} : {}\".format(fam_name, typ_name) if fam_name and typ_name else (fam_name or typ_name)\r\n                    if label:\r\n                        detail_items.add(label)\r\n            except Exception:\r\n                pass\r\n    except Exception:\r\n        pass\r\n\r\n    line_count = 0\r\n    line_styles = set()\r\n    try:\r\n        for ce in FilteredElementCollector(doc, view.Id).OfClass(CurveElement):\r\n            line_count += 1\r\n            try:\r\n                ls = ce.LineStyle\r\n                if ls is not None:\r\n                    nm = safe_str(ls.Name)\r\n                    if nm:\r\n                        line_styles.add(nm)\r\n            except Exception:\r\n                pass\r\n    except Exception:\r\n        pass\r\n\r\n    detail_group_count = 0\r\n    try:\r\n        detail_group_count = FilteredElementCollector(doc, view.Id).OfClass(Group).GetElementCount()\r\n    except Exception:\r\n        pass\r\n\r\n    cad_import_count = 0\r\n    try:\r\n        cad_import_count = FilteredElementCollector(doc, view.Id).OfClass(ImportInstance).GetElementCount()\r\n    except Exception:\r\n        pass\r\n\r\n    image_count = 0\r\n    if IMAGE_INSTANCE_CLS is not None:\r\n        try:\r\n            image_count = FilteredElementCollector(doc, view.Id).OfClass(IMAGE_INSTANCE_CLS).GetElementCount()\r\n        except Exception:\r\n            pass\r\n\r\n    element_count = 0\r\n    try:\r\n        element_count = FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType().GetElementCount()\r\n    except Exception:\r\n        pass\r\n\r\n    sorted_detail_items = sorted(detail_items)\r\n    sorted_filled_regions = sorted(filled_regions)\r\n    sorted_line_styles = sorted(line_styles)\r\n    sorted_text_styles = sorted(text_styles)\r\n\r\n    return {\r\n        \"viewName\": view_name,\r\n        \"viewType\": view_type_name,\r\n        \"scale\": scale,\r\n        \"titleOnSheet\": title_on_sheet,\r\n        \"sheets\": view_to_sheets.get(str(view.Id), []),\r\n        \"elementCount\": element_count,\r\n        \"lineCount\": line_count,\r\n        \"detailGroupCount\": detail_group_count,\r\n        \"cadImportCount\": cad_import_count,\r\n        \"imageCount\": image_count,\r\n        \"textNotes\": text_notes,\r\n        \"tagTexts\": tag_texts,\r\n        \"detailItems\": sorted_detail_items,\r\n        \"filledRegions\": sorted_filled_regions,\r\n        \"lineStyles\": sorted_line_styles,\r\n        \"textStyles\": sorted_text_styles,\r\n        \"contentHash\": _compute_view_content_hash(\r\n            text_notes, tag_texts, sorted_detail_items, sorted_filled_regions, line_count\r\n        ),\r\n    }\r\n\r\n\r\ndef inspect_rvt_file(app, file_path):\r\n    file_size = 0\r\n    try:\r\n        file_size = os.path.getsize(file_path)\r\n    except Exception:\r\n        pass\r\n\r\n    sha256 = _sha256_file(file_path)\r\n\r\n    revit_version = \"\"\r\n    is_workshared = False\r\n    open_opts = OpenOptions()\r\n    open_opts.Audit = False\r\n    try:\r\n        bfi = BasicFileInfo.Extract(file_path)\r\n        if bfi is not None:\r\n            revit_version = safe_str(bfi.Format)\r\n            is_workshared = bool(bfi.IsWorkshared)\r\n            if is_workshared:\r\n                open_opts.DetachFromCentralOption = DetachFromCentralOption.DetachAndPreserveWorksets\r\n                wc = WorksetConfiguration(WorksetConfigurationOption.CloseAllWorksets)\r\n                open_opts.SetOpenWorksetsConfiguration(wc)\r\n    except Exception:\r\n        pass\r\n\r\n    mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(file_path)\r\n    doc = app.OpenDocumentFile(mp, open_opts)\r\n    try:\r\n        all_views = [v for v in FilteredElementCollector(doc).OfClass(View) if not v.IsTemplate]\r\n        drafting_views = [v for v in all_views if isinstance(v, ViewDrafting)]\r\n        sheets = [v for v in all_views if isinstance(v, ViewSheet)]\r\n        legends = [v for v in all_views if v.ViewType == ViewType.Legend]\r\n\r\n        # Map each placed view ID -> list of sheet numbers\r\n        view_to_sheets = {}\r\n        for sh in sheets:\r\n            sh_num = safe_str(sh.SheetNumber)\r\n            try:\r\n                for vid in sh.GetAllPlacedViews():\r\n                    k = str(vid)\r\n                    if k not in view_to_sheets:\r\n                        view_to_sheets[k] = []\r\n                    if sh_num and sh_num not in view_to_sheets[k]:\r\n                        view_to_sheets[k].append(sh_num)\r\n            except Exception:\r\n                pass\r\n\r\n        doc_cad_imports = 0\r\n        try:\r\n            doc_cad_imports = FilteredElementCollector(doc).OfClass(ImportInstance).GetElementCount()\r\n        except Exception:\r\n            pass\r\n\r\n        extracted_views = []\r\n        for dv in sorted(drafting_views, key=lambda x: safe_str(x.Name).lower()):\r\n            try:\r\n                extracted_views.append(_extract_drafting_view_info(doc, dv, view_to_sheets))\r\n            except Exception as vex:\r\n                extracted_views.append({\r\n                    \"viewName\": safe_str(dv.Name),\r\n                    \"error\": str(vex),\r\n                })\r\n\r\n        return {\r\n            \"fileName\": os.path.basename(file_path),\r\n            \"fileSizeBytes\": file_size,\r\n            \"sha256\": sha256,\r\n            \"revitVersion\": revit_version,\r\n            \"isWorkshared\": is_workshared,\r\n            \"draftingViewCount\": len(drafting_views),\r\n            \"sheetCount\": len(sheets),\r\n            \"legendCount\": len(legends),\r\n            \"docCadImportCount\": doc_cad_imports,\r\n            \"draftingViews\": extracted_views,\r\n        }\r\n    finally:\r\n        try:\r\n            doc.Close(False)\r\n        except Exception:\r\n            pass\r\n        try:\r\n            doc.Dispose()\r\n        except Exception:\r\n            pass\r\n\r\n\r\nif not run_inventory:\r\n    OUT = \"Set IN[3] (Run Inventory) to True and click Run to build detail-inventory.json.\"\r\nelif not source_folder or not os.path.isdir(source_folder):\r\n    OUT = \"Invalid Source Folder path in IN[0]: {}\".format(source_folder)\r\nelse:\r\n    uiapp = DocumentManager.Instance.CurrentUIApplication\r\n    app = uiapp.Application\r\n    active_doc_path = \"\"\r\n    try:\r\n        active_doc = DocumentManager.Instance.CurrentDBDocument\r\n        if active_doc is not None and active_doc.PathName:\r\n            active_doc_path = _norm_path(active_doc.PathName)\r\n    except Exception:\r\n        active_doc_path = \"\"\r\n\r\n    out_dir = output_folder if output_folder else source_folder\r\n    if not os.path.isdir(out_dir):\r\n        os.makedirs(out_dir)\r\n\r\n    db_path = os.path.join(out_dir, INVENTORY_FILENAME)\r\n    inventory_db = _load_inventory(db_path, source_folder)\r\n    files_map = inventory_db[\"files\"]\r\n\r\n    log_fp = None\r\n    log_path = os.path.join(out_dir, LOG_FILENAME)\r\n    try:\r\n        log_fp = open(log_path, \"w\")\r\n    except Exception:\r\n        log_fp = None\r\n\r\n    _write_log(log_fp, \"UCLAssets Detail Inventory Started\")\r\n    _write_log(log_fp, \"Source: {}\".format(source_folder))\r\n    _write_log(log_fp, \"Inventory DB: {}\".format(db_path))\r\n    _write_log(log_fp, \"Skip Archive Folders: {}\".format(skip_archive))\r\n    _write_log(log_fp, \"Max Files Per Run: {}\".format(max_files if max_files > 0 else \"Unlimited\"))\r\n\r\n    candidates = []\r\n    skipped_existing = 0\r\n    skipped_active = 0\r\n\r\n    for root, dirs, files in os.walk(source_folder):\r\n        # Prune ignored directories in-place so os.walk doesn't descend into them\r\n        dirs[:] = sorted([d for d in dirs if not _should_skip_dir(d, skip_archive)])\r\n        for fname in sorted(files):\r\n            low = fname.lower()\r\n            if not low.endswith(\".rvt\"):\r\n                continue\r\n            # Skip Revit numbered backup files like Name.0001.rvt\r\n            stem, _ = os.path.splitext(fname)\r\n            if len(stem) > 5 and stem[-5] == \".\" and stem[-4:].isdigit():\r\n                continue\r\n\r\n            full_src = os.path.join(root, fname)\r\n            if active_doc_path and _norm_path(full_src) == active_doc_path:\r\n                skipped_active += 1\r\n                _write_log(log_fp, \"SKIP (active doc): {}\".format(full_src))\r\n                continue\r\n\r\n            rel_key = _rel_key(source_folder, full_src)\r\n            if (not overwrite) and (rel_key in files_map):\r\n                skipped_existing += 1\r\n                continue\r\n\r\n            candidates.append((full_src, rel_key, fname))\r\n\r\n    if max_files > 0 and len(candidates) > max_files:\r\n        remaining = len(candidates) - max_files\r\n        batch = candidates[:max_files]\r\n    else:\r\n        remaining = 0\r\n        batch = candidates\r\n\r\n    processed = 0\r\n    total_views_found = 0\r\n    errors = []\r\n    dirty = False\r\n\r\n    dialog_attached = False\r\n    try:\r\n        try:\r\n            uiapp.DialogBoxShowing += _on_dialog_box_showing\r\n            dialog_attached = True\r\n        except Exception:\r\n            dialog_attached = False\r\n\r\n        for full_src, rel_key, fname in batch:\r\n            processed += 1\r\n            _write_log(log_fp, \"START [{}/{}]: {}\".format(processed, len(batch), rel_key))\r\n            try:\r\n                info = inspect_rvt_file(app, full_src)\r\n                files_map[rel_key] = info\r\n                dirty = True\r\n                vc = info.get(\"draftingViewCount\", 0)\r\n                total_views_found += vc\r\n                _write_log(log_fp, \"OK ({} drafting views): {}\".format(vc, rel_key))\r\n            except Exception as ex:\r\n                err_msg = \"{}: {}\".format(rel_key, str(ex))\r\n                errors.append(err_msg)\r\n                _write_log(log_fp, \"ERR: {}\".format(err_msg))\r\n\r\n            if dirty and (processed % 10 == 0):\r\n                if _save_inventory(db_path, inventory_db):\r\n                    dirty = False\r\n\r\n            if processed % 10 == 0:\r\n                try:\r\n                    System.GC.Collect()\r\n                except Exception:\r\n                    pass\r\n    finally:\r\n        if dialog_attached:\r\n            try:\r\n                uiapp.DialogBoxShowing -= _on_dialog_box_showing\r\n            except Exception:\r\n                pass\r\n        if dirty or (not os.path.exists(db_path) and len(files_map) > 0):\r\n            _save_inventory(db_path, inventory_db)\r\n        _write_log(\r\n            log_fp,\r\n            \"DONE: processed={}, views_in_batch={}, skipped_existing={}, remaining={}, total_inventoried={}, errors={}\".format(\r\n                processed, total_views_found, skipped_existing, remaining, len(files_map), len(errors)\r\n            ),\r\n        )\r\n        if log_fp is not None:\r\n            try:\r\n                log_fp.close()\r\n            except Exception:\r\n                pass\r\n\r\n    OUT = {\r\n        \"processed_in_batch\": processed,\r\n        \"drafting_views_in_batch\": total_views_found,\r\n        \"skipped_existing\": skipped_existing,\r\n        \"remaining_unprocessed\": remaining,\r\n        \"total_files_inventoried\": len(files_map),\r\n        \"inventory_file\": db_path,\r\n        \"log_file\": log_path if log_fp is not None else \"\",\r\n        \"errors\": errors,\r\n    }\r\n",
+      "Engine": "CPython3",
+      "VariableInputPorts": true,
+      "Id": "ec114a4c821eeb7aaa280d2eaf4f97ee",
+      "NodeType": "PythonScriptNode",
+      "Inputs": [
+        {
+          "Id": "b24abff8ed96b4eb8e8ddf436026a409",
+          "Name": "IN[0]",
+          "Description": "Input #0",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "8edfa346fe1d929dc7ef8802d78ecf8c",
+          "Name": "IN[1]",
+          "Description": "Input #1",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "09b04c34498e77f47457806d11460c01",
+          "Name": "IN[2]",
+          "Description": "Input #2",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "95ed17ab53264fc387af53f1358aabb1",
+          "Name": "IN[3]",
+          "Description": "Input #3",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "08251f0b9e2c5ad1adf69b344070d041",
+          "Name": "IN[4]",
+          "Description": "Input #4",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        },
+        {
+          "Id": "3eae85cb4fa3278e3df70a1e65b581a5",
+          "Name": "IN[5]",
+          "Description": "Input #5",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Outputs": [
+        {
+          "Id": "1900b878622fb0fd646d59863f0bfccd",
+          "Name": "OUT",
+          "Description": "Result of the python script",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Runs an embedded Python script."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Watch, CoreNodeModels",
+      "WatchWidth": 340,
+      "WatchHeight": 240,
+      "Id": "0e5268bf0e29c520f50b55becf8a6a2a",
+      "NodeType": "ExtensionNode",
+      "Inputs": [
+        {
+          "Id": "581e99c5d689e284f3549c2251ffc293",
+          "Name": "",
+          "Description": "Node to evaluate.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Outputs": [
+        {
+          "Id": "695a46fe3ed21efc13e6a3d155306a53",
+          "Name": "",
+          "Description": "Watch contents.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Visualize the node's output"
+    }
+  ],
+  "Connectors": [
+    {
+      "Start": "d70954c590a3a43878dca2a2415e8b4d",
+      "End": "b24abff8ed96b4eb8e8ddf436026a409",
+      "Id": "b4b6d19cfd1c4153276946095b3c966f",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "550f80f88dbe65745140e577ff5a5899",
+      "End": "8edfa346fe1d929dc7ef8802d78ecf8c",
+      "Id": "8414a88db3ada84689ad1b94b033de23",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "862601aa779620d794a4079bf72f29e1",
+      "End": "09b04c34498e77f47457806d11460c01",
+      "Id": "39662a8a52aae182344d361b6eaa82cf",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "460251cf5f9fe7aac7f30fa9d05e8890",
+      "End": "95ed17ab53264fc387af53f1358aabb1",
+      "Id": "59bce79c46e39e29c498b24acca9371f",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "a417af92c978bcfc152c758c312cdf50",
+      "End": "08251f0b9e2c5ad1adf69b344070d041",
+      "Id": "688048736a66722b176022bda7565be6",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "4f343bb2281a33df61d6ec8b8b8e040e",
+      "End": "3eae85cb4fa3278e3df70a1e65b581a5",
+      "Id": "c5a03da0b7ba51288f3ebcfd6a283fd3",
+      "IsHidden": "False"
+    },
+    {
+      "Start": "1900b878622fb0fd646d59863f0bfccd",
+      "End": "581e99c5d689e284f3549c2251ffc293",
+      "Id": "1ce0dd05549e4589d49f1ce610848a28",
+      "IsHidden": "False"
+    }
+  ],
+  "Dependencies": [],
+  "NodeLibraryDependencies": [],
+  "Thumbnail": "",
+  "GraphDocumentationURL": null,
+  "ExtensionWorkspaceData": [],
+  "Author": "UCLAssets",
+  "Linting": {
+    "activeLinter": "None",
+    "activeLinterId": "7b75fb44-43fd-4631-a878-29f4d5d8399a",
+    "warningCount": 0,
+    "errorCount": 0
+  },
+  "Bindings": [],
+  "View": {
+    "Dynamo": {
+      "ScaleFactor": 1,
+      "HasRunWithoutCrash": true,
+      "IsVisibleInDynamoLibrary": true,
+      "Version": "2.16.2.5624",
+      "RunType": "Manual",
+      "RunPeriod": "1000"
+    },
+    "Camera": {
+      "Name": "_Preview",
+      "EyeX": -17,
+      "EyeY": 24,
+      "EyeZ": 50,
+      "LookX": 12,
+      "LookY": -13,
+      "LookZ": -58,
+      "UpX": 0,
+      "UpY": 1,
+      "UpZ": 0
+    },
+    "ConnectorPins": [],
+    "NodeViews": [
+      {
+        "Name": "Source Folder (e.g. D:\\Work\\Gensler\\Revit Library)",
+        "ShowGeometry": true,
+        "Id": "5c48f08c480ee0ffe603d418718ae29d",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 60
+      },
+      {
+        "Name": "Optional Output Folder (blank = Source Folder root)",
+        "ShowGeometry": true,
+        "Id": "6bb1c4fa41c5fa1e3169a460a9eefcc7",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 165
+      },
+      {
+        "Name": "Skip _Archive / Archive Folders (True)",
+        "ShowGeometry": true,
+        "Id": "d86deb3c341ff685ecce21a95ff6d553",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 270
+      },
+      {
+        "Name": "Run Inventory (set True to run)",
+        "ShowGeometry": true,
+        "Id": "061f86f64f2fb4429d2af0a2b2748839",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 375
+      },
+      {
+        "Name": "Overwrite Existing (False = Resume)",
+        "ShowGeometry": true,
+        "Id": "180842712f23920a08bd14b2c12752b0",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 480
+      },
+      {
+        "Name": "Max Files Per Run (100 recommended; 0 = All)",
+        "ShowGeometry": true,
+        "Id": "4ac9a59c927bf8e47b8a7cdc6d50c83a",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 80,
+        "Y": 585
+      },
+      {
+        "Name": "Inventory-RevitDetails",
+        "ShowGeometry": true,
+        "Id": "ec114a4c821eeb7aaa280d2eaf4f97ee",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 500,
+        "Y": 240
+      },
+      {
+        "Name": "Inventory Summary",
+        "ShowGeometry": true,
+        "Id": "0e5268bf0e29c520f50b55becf8a6a2a",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "X": 820,
+        "Y": 240
+      }
+    ],
+    "Annotations": [],
+    "X": 40,
+    "Y": 40,
+    "Zoom": 0.8
+  }
+}
