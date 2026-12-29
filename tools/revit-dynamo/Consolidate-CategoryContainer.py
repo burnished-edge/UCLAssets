@@ -82,8 +82,11 @@ FORBIDDEN_VIEW_CHARS_RE = re.compile(r'[\\:{}\[\]|;<>?`~]+')
 WS_RE = re.compile(r"\s+")
 
 
+import uuid
+
+
 class UseDestinationTypesHandler(IDuplicateTypeNamesHandler):
-    __namespace__ = "UCLAssets_Consolidate"
+    __namespace__ = "UCLAssets_Consolidate_" + uuid.uuid4().hex[:8]
 
     def OnDuplicateTypeNamesFound(self, args):
         return DuplicateTypeAction.UseDestinationTypes
